@@ -207,6 +207,8 @@
     <string name="settings_nav_bar_off">Hidden; a swipe from the bottom edge can bring it back</string>
     <string name="settings_camera">iPhone camera</string>
     <string name="dynamic_island">Dynamic Island</string>
+    <string name="gpu_trace_passes">GPU pass timing</string>
+    <string name="gpu_trace_passes_detail">Times the GPU\'s work step by step in the logs, to find what is slow. Costs a little speed. From the next iOS boot.</string>
     <string name="dynamic_island_detail">Show the iPhone 14 Pro\'s Dynamic Island instead of the notch. Takes effect from the second iOS boot after turning it on or changing the display.</string>
     <string name="settings_camera_detail">Turn off to reduce memory and GPU use when you don’t need the camera. Takes effect the next time iOS starts.</string>
     <string name="settings_pip">Picture-in-picture</string>

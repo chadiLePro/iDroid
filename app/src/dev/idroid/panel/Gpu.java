@@ -151,6 +151,10 @@ final class Gpu {
                 List<String> cmd = a.command(c, host);
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
+                // Settings' GPU pass timing: one Metal command buffer in 16 timed pass by pass
+                // (m2v-passes lines in gpu-host.log), for finding what is slow on a GPU.
+                if (c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(TRACE_PASSES, false))
+                    Collections.addAll(cmd, "--env", "M2V_TRACE_PASSES=16");
                 // The pictures are the guest's panel (--mode): the app lays the panel out by
                 // them, and the identity says what the guest was told to draw. A watch's stay the
                 // iPhone's, as its case is sized from the watch's own (PanelView, WatchCase).
@@ -565,6 +569,8 @@ final class Gpu {
      * lowered to 60 or 30 Hz (steadier motion and less battery; the least work for a slow
      * processor). The one source of the guest's --refresh, with allowedRate.
      */
+    static final String TRACE_PASSES = "gpu_trace_passes";
+
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
         HZ60(R.string.settings_refresh_60, R.string.settings_refresh_60_detail, 60),

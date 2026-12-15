@@ -450,6 +450,10 @@ public final class SettingsActivity extends Activity {
         ui.switchRow(g, getString(R.string.settings_performance),
                 getString(R.string.settings_performance_detail), PerformanceOverlay.enabled(this),
                 (button, checked) -> PerformanceOverlay.setEnabled(this, checked));
+        android.content.SharedPreferences tracePrefs = getSharedPreferences("panel", MODE_PRIVATE);
+        ui.switchRow(g, getString(R.string.gpu_trace_passes), getString(R.string.gpu_trace_passes_detail),
+                tracePrefs.getBoolean(Gpu.TRACE_PASSES, false),
+                (button, checked) -> tracePrefs.edit().putBoolean(Gpu.TRACE_PASSES, checked).apply());
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
         logsDetail = ui.row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail),
                 R.string.settings_logs_help, v -> shareLogs());
