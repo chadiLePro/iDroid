@@ -721,6 +721,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         placeLayer();
         Runnable told = onLayout;
         if (told != null) post(told);
+        Runnable island = onIsland;
+        if (island != null) post(island);
     }
 
     /**
@@ -825,6 +827,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     /** Told (on the main thread) when the panel's rectangle changes. */
     void onLayout(Runnable r) {
         onLayout = r;
+    }
+
+    private volatile Runnable onIsland;
+
+    /** The island's housing (IslandOverlay), told like onLayout. */
+    void onIsland(Runnable r) {
+        onIsland = r;
     }
 
     /** Where the GPU's own pictures go, when the host sends those (DisplayLink), and how much they show. */
