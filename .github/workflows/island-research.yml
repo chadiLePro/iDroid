@@ -1,0 +1,59 @@
+# Looks into iOS 27.2.1 for iPhone14,7 for what turns the Dynamic Island ("Jindo") on: only
+# names (strings) are printed to the log; nothing of Apple's is kept or uploaded.
+name: Island research
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [island-v0.9]
+    paths: ['.github/workflows/island-research.yml', 'scripts/ipsw-member.py']
+
+permissions:
+  contents: read
+
+env:
+  IPSW: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
+
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache: false
+      - name: Room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: fwprep for this machine
+        run: sh scripts/build-fwprep.sh host
+      - name: The OS cryptex and the system image, from Apple
+        run: |
+          mkdir -p /mnt/fw 2>/dev/null || sudo mkdir -p /mnt/fw && sudo chown "$USER" /mnt/fw
+          python3 scripts/ipsw-member.py "$IPSW" 141-09773-235.dmg.aea /mnt/fw/os.dmg.aea
+          python3 scripts/ipsw-member.py "$IPSW" 141-10327-223.dmg.aea /mnt/fw/sys.dmg.aea
+          ls -l /mnt/fw
+      - name: The shared cache and SpringBoard
+        run: |
+          build/host/fwprep ls /mnt/fw/os.dmg.aea | head -20
+          build/host/fwprep extract /mnt/fw/os.dmg.aea /mnt/fw/os System/Library/Caches/com.apple.dyld | tail -1
+          rm -f /mnt/fw/os.dmg.aea
+          build/host/fwprep extract /mnt/fw/sys.dmg.aea /mnt/fw/sb System/Library/CoreServices/SpringBoard.app | tail -1
+          rm -f /mnt/fw/sys.dmg.aea
+          find /mnt/fw -maxdepth 6 -type f | head -40
+          du -sh /mnt/fw/*
+      - name: Names
+        run: |
+          cd /mnt/fw
+          F=$(find . -type f -size +100k)
+          echo "### identifiers"
+          LC_ALL=C grep -a -o -h -E '[A-Za-z_][A-Za-z0-9_]*(Jindo|SystemAperture|DynamicIsland|dynamicIsland|SensorRegion|sensorRegion|sensor-region)[A-Za-z0-9_:]*' $F | sort | uniq -c | sort -rn | head -400
+          echo "### keys and defaults"
+          LC_ALL=C grep -a -o -h -E '(SB|SA|UI|_UI)[A-Za-z]*(Jindo|Aperture|Island)[A-Za-z]*(Enabled|Disabled|Supported|Capab|Override|Force|Allow)[A-Za-z]*' $F | sort -u | head -200
+          echo "### artwork"
+          LC_ALL=C grep -a -o -h -E '[A-Za-z_]*(ArtworkDeviceSubType|DeviceSupports[A-Za-z]*|HasDynamicIsland|DeviceHas[A-Za-z]*Island|homeButtonType|DeviceCornerRadius)[A-Za-z0-9_]*' $F | sort | uniq -c | sort -rn | head -100
+          echo "### images where Jindo appears"
+          for f in $F; do c=$(LC_ALL=C grep -a -c -E 'Jindo|SystemAperture' "$f" || true); [ "$c" -gt 0 ] && echo "$c $f"; done | sort -rn | head -40
