@@ -30,7 +30,8 @@ find "$O/classes" -name '*.class' > "$O/dex-args.txt"
 [ -f "$O/rel/lib/arm64-v8a/libikernel.so" ] || { echo "no libikernel.so in $1" >&2; exit 1; }
 (cd "$O/rel" && zip -q -r ../base.apk lib assets)
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
-KS=build/debug.keystore
+# A fixed debug key, kept in the repository, so that each build installs over the last.
+KS=scripts/island-debug.keystore
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
   -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/idroid-island.apk" "$O/aligned.apk"
