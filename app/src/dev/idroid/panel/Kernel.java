@@ -148,6 +148,8 @@ final class Kernel {
                     prefs.edit().putInt("boot-scale", scale).commit();
                 else Log.w(TAG, "could not refresh MobileGestalt scale");
             }
+            Log.i(TAG, "Dynamic Island: " + DynamicIsland.apply(new File(home, "root"),
+                    c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(DynamicIsland.ENABLED, false)));
             if (display != null && !extra.contains("--phone-display")) {
                 cmd.add("--phone-display");
                 cmd.add(display.spec());

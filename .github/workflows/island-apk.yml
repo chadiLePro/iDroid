@@ -1,0 +1,41 @@
+# The app with the Dynamic Island option, on GitHub's own runners: the Java is built here, the
+# native parts come from the v0.9 release (scripts/island-apk.sh). Run it from the Actions tab.
+name: Island APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [island-v0.9]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK Platform 37
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37" > /dev/null
+      - name: The v0.9 release APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir rel
+          gh release download v0.9 -R tiann/iDroid -p '*.apk' -D rel
+          ls -l rel
+          APK=$(ls -S rel/*.apk | grep -vi beta | head -1)
+          [ -n "$APK" ] || APK=$(ls -S rel/*.apk | head -1)
+          echo "APK=$APK" >> "$GITHUB_ENV"
+      - run: sh scripts/island-apk.sh "$APK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iDroid-island
+          path: build/apk/idroid-island.apk
