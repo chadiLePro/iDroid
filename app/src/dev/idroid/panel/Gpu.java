@@ -155,6 +155,10 @@ final class Gpu {
                 // (m2v-passes lines in gpu-host.log), for finding what is slow on a GPU.
                 if (c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(TRACE_PASSES, false))
                     Collections.addAll(cmd, "--env", "M2V_TRACE_PASSES=16");
+                // Settings' faster effects (experimental): no restart of the rendering before
+                // each framebuffer-fetch draw, where the GPU has no rasterization order.
+                if (c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(FAST_FETCH, false))
+                    Collections.addAll(cmd, "--env", "M2V_FETCH_NO_RESTART=1");
                 // The pictures are the guest's panel (--mode): the app lays the panel out by
                 // them, and the identity says what the guest was told to draw. A watch's stay the
                 // iPhone's, as its case is sized from the watch's own (PanelView, WatchCase).
@@ -570,6 +574,7 @@ final class Gpu {
      * processor). The one source of the guest's --refresh, with allowedRate.
      */
     static final String TRACE_PASSES = "gpu_trace_passes";
+    static final String FAST_FETCH = "gpu_fast_fetch";
 
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),

@@ -1,5 +1,6 @@
-# The app with the Dynamic Island option, on GitHub's own runners: the Java is built here, the
-# native parts come from the v0.9 release (scripts/island-apk.sh). Run it from the Actions tab.
+# The app with the Dynamic Island option, on GitHub's own runners: the Java and the GPU library
+# (with gpu/patches) are built here, the other native parts come from the v0.9 release
+# (scripts/island-apk.sh). Run it from the Actions tab.
 name: Island APK
 
 on:
@@ -10,10 +11,13 @@ on:
 permissions:
   contents: read
 
+env:
+  NDK_VERSION: 29.0.14206865
+
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,8 +26,35 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Android SDK Platform 37
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" > /dev/null
+      - name: Android SDK Platform 37 and the NDK
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" "platforms;android-37.0" "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        id: gpu-dist
+        with:
+          path: build/gpu/dist
+          key: island-gpu-dist-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
+      - uses: actions/cache@v4
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            work/src/reims-vgpu/target
+          key: island-gpu-target-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**') }}
+          restore-keys: island-gpu-target-
+      - name: GPU library
+        if: steps.gpu-dist.outputs.cache-hit != 'true'
+        run: |
+          scripts/gpu-sources.sh reims-vgpu metal2vulkan
+          (cd work/src/reims-vgpu && rustup toolchain install && rustup target add aarch64-linux-android)
+          scripts/build-gpu.sh lib
+          STRIP=$(echo "$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip)
+          "$STRIP" -o /tmp/l.so build/gpu/dist/lib/libreims_vgpu.so && mv /tmp/l.so build/gpu/dist/lib/libreims_vgpu.so
+          "$STRIP" -o /tmp/c build/gpu/dist/bin/reims-vgpu-compile && mv /tmp/c build/gpu/dist/bin/reims-vgpu-compile
+          ls -l build/gpu/dist/lib build/gpu/dist/bin
       - name: The v0.9 release APK
         env:
           GH_TOKEN: ${{ github.token }}

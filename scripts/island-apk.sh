@@ -28,6 +28,12 @@ find "$O/classes" -name '*.class' > "$O/dex-args.txt"
 (cd "$O/dex" && zip -q -j ../base.apk classes.dex)
 (cd "$O/rel" && unzip -q "$REL" 'lib/*' 'assets/*')
 [ -f "$O/rel/lib/arm64-v8a/libikernel.so" ] || { echo "no libikernel.so in $1" >&2; exit 1; }
+# A GPU library built here (scripts/build-gpu.sh lib) takes the release's place, with its helper.
+if [ -f build/gpu/dist/lib/libreims_vgpu.so ]; then
+  cp build/gpu/dist/lib/libreims_vgpu.so "$O/rel/lib/arm64-v8a/libreims_vgpu.so"
+  cp build/gpu/dist/bin/reims-vgpu-compile "$O/rel/lib/arm64-v8a/libreims_vgpu_compile.so"
+  echo "island-apk.sh: GPU library built from gpu/patches"
+fi
 (cd "$O/rel" && zip -q -r ../base.apk lib assets)
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
 # A fixed debug key, kept in the repository, so that each build installs over the last.

@@ -454,6 +454,9 @@ public final class SettingsActivity extends Activity {
         ui.switchRow(g, getString(R.string.gpu_trace_passes), getString(R.string.gpu_trace_passes_detail),
                 tracePrefs.getBoolean(Gpu.TRACE_PASSES, false),
                 (button, checked) -> tracePrefs.edit().putBoolean(Gpu.TRACE_PASSES, checked).apply());
+        ui.switchRow(g, getString(R.string.gpu_fast_fetch), getString(R.string.gpu_fast_fetch_detail),
+                tracePrefs.getBoolean(Gpu.FAST_FETCH, false),
+                (button, checked) -> tracePrefs.edit().putBoolean(Gpu.FAST_FETCH, checked).apply());
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
         logsDetail = ui.row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail),
                 R.string.settings_logs_help, v -> shareLogs());
