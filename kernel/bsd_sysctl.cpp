@@ -73,7 +73,17 @@ const timeval32x kZeroTimeval{};
 
 const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
-    {"kern.osrelease", {1, 2}, [] { return str("27.2.0"); }},
+    {"kern.osrelease", {1, 2}, [] {
+       // The release in kern.version ("Darwin Kernel Version 22.6.0: ..."): 27.2.0 on macOS.
+       if (loader::is_macos()) return str("27.2.0");
+       static char rel[16];
+       const char* v = strstr(identity::get().kern_version, "Version ");
+       if (!v) return str("27.2.0");
+       v += 8;
+       size_t n = strcspn(v, ":");
+       snprintf(rel, sizeof rel, "%.*s", static_cast<int>(n < sizeof rel ? n : sizeof rel - 1), v);
+       return str(rel);
+     }},
     {"kern.osrevision", {1, 3}, [] { return i32(199506); }},
     {"kern.version", {1, 4}, [] { return str(loader::is_macos()
         ? "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8103"

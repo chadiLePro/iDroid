@@ -28,14 +28,17 @@ var panels = map[string][3]int{
 	"iPad14,1": {1488, 2266, 326}, "iPad14,2": {1488, 2266, 326},
 }
 
-// writeIdentity writes or removes the identity beside the registry in dir, which is
-// System/Library/Caches/idroid of a root (or of a directory with nothing else in it).
-// kernelVersions are uname's version strings of the builds whose kernel differs from the
-// one ikernel reports by default (Darwin 27), as each build's kernelcache carries it.
+// kernelVersions are uname's version strings by build, where the build's differs from
+// ikernel's default (the phone's, iOS 16.6.1). The phone writes no identity (ikernel's
+// defaults are its own); the other devices keep the string they always reported.
 var kernelVersions = map[string]string{
-	"20G81": "Darwin Kernel Version 22.6.0: Wed Jun 28 20:52:14 PDT 2023; root:xnu-8796.142.1~1/RELEASE_ARM64_T8110",
+	"24B156": "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110",
+	"24S118": "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110",
+	"26B131": "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110",
 }
 
+// writeIdentity writes or removes the identity beside the registry in dir, which is
+// System/Library/Caches/idroid of a root (or of a directory with nothing else in it).
 func writeIdentity(dir string, dt *dtNode) error {
 	path := filepath.Join(dir, identityFile)
 	m, _ := dt.prop("model")

@@ -17,7 +17,7 @@ struct Identity {
   char os_build[32] = "20G81";         // kern.osversion
   char os_version[32] = "16.6.1";       // kern.osproductversion
   char kern_version[192] =
-      "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110";
+      "Darwin Kernel Version 22.6.0: Wed Jun 28 20:52:14 PDT 2023; root:xnu-8796.142.1~1/RELEASE_ARM64_T8110";
   uint32_t panel_width = 1170, panel_height = 2532, panel_ppi = 460;
 };
 
