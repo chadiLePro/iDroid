@@ -1,0 +1,63 @@
+
+name: Build iDroid APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - claude/ios16-target
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK and NDK
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-36" \
+            "ndk;29.0.14206865"
+
+      - name: Make build script executable
+        run: chmod +x scripts/build-apk.sh
+
+      - name: Build APK
+        run: |
+          export ANDROID_HOME="$ANDROID_SDK_ROOT"
+          export ANDROID_NDK="$ANDROID_SDK_ROOT/ndk/29.0.14206865"
+          timeout 600 sh scripts/build-apk.sh
+
+      - name: Find generated APKs
+        run: |
+          find . -type f -name "*.apk" \
+            -not -path "./.git/*" \
+            -print
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: iDroid-Dynamic-Island-APK
+          path: |
+            **/*.apk
+          if-no-files-found: error
+          retention-days: 30
