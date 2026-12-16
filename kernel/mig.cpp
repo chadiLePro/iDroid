@@ -926,10 +926,19 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
                                         : vm::protect(arg<uint64_t>(rq, 0), arg<uint64_t>(rq, 8), arg<int32_t>(rq, 20) & 7));
       return 0;
     case gen::MIG_mach_ports_lookup: {
-      // _kernelrpc_mach_ports_lookup3 (same id): three port descriptors
+      // _kernelrpc_mach_ports_lookup3 (same id): three port descriptors. Before iOS 17 the
+      // routine is mach_ports_lookup: one OOL ports descriptor and init_port_setCnt, a reply
+      // of 56 bytes (three descriptors are MACH_RCV_TOO_LARGE for it).
       uint32_t names[3] = {0, 0, 0}, disp[3] = {MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND};
       for (int k = 0; k < 3; ++k) ipc::registered_get(static_cast<int>(rq.kobj_data), k, &names[k]);
-      n = r.ports(names, disp, 3);
+      if (identity::os_major() < 17) {
+        static thread_local uint32_t ool[3];
+        memcpy(ool, names, sizeof ool);
+        uint32_t count = 3;
+        n = r.ool_ports(ool, count, MACH_MSG_TYPE_MOVE_SEND, &count, 4);
+      } else {
+        n = r.ports(names, disp, 3);
+      }
       return 0;
     }
     case gen::MIG_host_get_io_main: {
@@ -960,6 +969,22 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.simple(KERN_SUCCESS);
       return 0;
     case gen::MIG_mach_ports_register:  // _kernelrpc_mach_ports_register3: three ports
+      if (identity::os_major() < 17 && (rq.bits & MACH_MSGH_BITS_COMPLEX) && rq.size >= 24 + 4 + 16 &&
+          rq.body[4 + 11] == 2 /* MACH_MSG_OOL_PORTS_DESCRIPTOR */) {
+        // Before iOS 17: mach_ports_register sends the ports as one OOL ports array, the
+        // names in the sender's space (this process's: it is served here).
+        uint64_t addr;
+        uint32_t count;
+        memcpy(&addr, rq.body + 4, 8);
+        memcpy(&count, rq.body + 4 + 12, 4);
+        for (uint32_t k = 0; k < 3; ++k) {
+          uint32_t name = 0;
+          if (k < count && addr && vm::range_in_guest(addr + 4 * k, 4)) memcpy(&name, reinterpret_cast<const void*>(addr + 4 * k), 4);
+          ipc::registered_set(static_cast<int>(rq.kobj_data), static_cast<int>(k), name);
+        }
+        n = r.simple(KERN_SUCCESS);
+        return 0;
+      }
       for (uint32_t k = 0; k < 3 && k < rq.nports; ++k)
         ipc::registered_set(static_cast<int>(rq.kobj_data), static_cast<int>(k), rq.ports[k]);
       n = r.simple(KERN_SUCCESS);

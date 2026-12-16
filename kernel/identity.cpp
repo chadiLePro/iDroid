@@ -92,6 +92,8 @@ bool phone() { return strncmp(get().machine, "iPhone", 6) == 0; }
 bool watch() { return strncmp(get().machine, "Watch", 5) == 0; }
 bool mac() { return strncmp(get().machine, "Mac", 3) == 0; }
 
+int os_major() { return atoi(get().os_version); }
+
 bool ios() { return phone() || strncmp(get().machine, "iPad", 4) == 0; }
 
 }  // namespace idroid::identity

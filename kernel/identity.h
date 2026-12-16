@@ -34,5 +34,7 @@ bool mac();
 // Whether the root's system is iOS, a phone's or an iPad's (iPadOS): what the two have in
 // common and a watch's has not (launchd's personas).
 bool ios();
+// The system's major version (16 for iOS 16.6.1), from os_version.
+int os_major();
 
 }  // namespace idroid::identity

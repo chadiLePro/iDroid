@@ -30,6 +30,12 @@ var panels = map[string][3]int{
 
 // writeIdentity writes or removes the identity beside the registry in dir, which is
 // System/Library/Caches/idroid of a root (or of a directory with nothing else in it).
+// kernelVersions are uname's version strings of the builds whose kernel differs from the
+// one ikernel reports by default (Darwin 27), as each build's kernelcache carries it.
+var kernelVersions = map[string]string{
+	"20G81": "Darwin Kernel Version 22.6.0: Wed Jun 28 20:52:14 PDT 2023; root:xnu-8796.142.1~1/RELEASE_ARM64_T8110",
+}
+
 func writeIdentity(dir string, dt *dtNode) error {
 	path := filepath.Join(dir, identityFile)
 	m, _ := dt.prop("model")
@@ -59,6 +65,9 @@ func writeIdentity(dir string, dt *dtNode) error {
 	if b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")); err == nil {
 		if _, err := plist.Unmarshal(b, &sv); err == nil {
 			lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
+			if k, ok := kernelVersions[sv.ProductBuildVersion]; ok {
+				lines = append(lines, "kern_version="+k)
+			}
 		}
 	}
 	if p, ok := panels[model]; ok {
