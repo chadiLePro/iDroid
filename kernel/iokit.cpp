@@ -3756,13 +3756,17 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           // 0x2bc, 4 bytes each), the swap is shown once those it waits on are there.
           // On macOS 27.3 (sz >= 0x830), swap id / layer ids / rects / active_mask / event ports
           // are shifted by +0x40 relative to 27.2.1 (sz < 0x830).
-          const size_t delta = (inband.size() >= 0x830) ? 0x40 : 0;
+          // iOS 16 (IOMobileFramebuffer of 20G81, a 0x46c-byte state): the swap id at 0x50,
+          // the layers' ids at 0x54, their rectangles at 0x64 and 0xc4: 0x48 before
+          // 27.2.1's. Its events' slots are elsewhere: none is read there (shown at once).
+          const bool ios16 = identity::os_major() < 17 && !identity::mac();
+          const ptrdiff_t delta = ios16 ? -0x48 : (inband.size() >= 0x830) ? 0x40 : 0;
           uint32_t ids[5];
           memcpy(ids, inband.data() + 0x98 + delta, sizeof ids);
           const bool mac = identity::mac();
           constexpr uint32_t kCursorLayer = 1u << 1;
           uint32_t active_mask = 0;
-          if (mac && inband.size() >= 0x150 + delta) {
+          if (mac && static_cast<ptrdiff_t>(inband.size()) >= 0x150 + delta) {
             memcpy(&active_mask, inband.data() + 0x14c + delta, sizeof active_mask);
           }
           // A cursor-only update can still name the previous desktop surface. Leave it
@@ -3792,7 +3796,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           }
           // Each layer's rectangles: the part of its surface shown at 0xac and where on the
           // panel at 0x10c, 16 bytes a layer (x, y, width, height).
-          if (!cursor_only && inband.size() >= 0x14c + delta)
+          if (!cursor_only && static_cast<ptrdiff_t>(inband.size()) >= 0x14c + delta)
             for (int l = 0; l < 4; ++l) {
               if (!ids[l + 1]) continue;
               if (mac && l == 1) continue;
@@ -3808,7 +3812,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               }
               swap.layers.push_back(layer);
             }
-          if (inband.size() >= 0x2d0 + delta) {
+          if (!ios16 && static_cast<ptrdiff_t>(inband.size()) >= 0x2d0 + delta) {
             for (int slot = 0; slot < 5; ++slot) {
               uint32_t ports[2];
               uint64_t values[2];
