@@ -2089,8 +2089,18 @@ void touches_note(uint64_t arrived, uint64_t stamped) {
 // IOSharedDataQueue::enqueue. Lock held. Nothing before the client has given its port: the
 // reader is only told when the queue goes from empty to not, so an event queued before then
 // would leave every later one unread.
+uint32_t hid_ios16_entry(const uint8_t* in, uint32_t size, uint8_t* out);
+
 void hid_enqueue(HidService& d, const void* data, uint32_t size) {
   if (!d.queue || !d.notify_port) return;
+  // iOS 16 reads one header per entry, and its events' data in 16.16 fixed point.
+  static const bool ios16 = identity::os_major() < 17 && !identity::mac();
+  uint8_t converted[1024];
+  if (ios16 && size <= sizeof converted) {
+    size = hid_ios16_entry(static_cast<const uint8_t*>(data), size, converted);
+    if (!size) return;
+    data = converted;
+  }
   uint32_t head = __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE);
   uint32_t tail = __atomic_load_n(&d.queue[2], __ATOMIC_ACQUIRE);
   uint8_t* entries = reinterpret_cast<uint8_t*>(d.queue + 3);
@@ -2167,6 +2177,94 @@ struct HidButtonEventData {
 static_assert(sizeof(HidButtonEventData) == 32);
 
 constexpr uint32_t kHidOptAbsolute = 1;
+
+// An entry as iOS 27 reads it (each event with its own header, its values doubles) as iOS
+// 16's IOHIDEventCreateWithBytes does: one header, then each event's data; a digitizer
+// event's (IOHIDDigitizerEventData) is 0x68 bytes and a pointer event's 0x20, their values
+// 16.16 fixed point, in the same order (IOHIDEventCreateDigitizerFingerEventWithQuality of
+// 20G81). out holds at least as much as in. Returns the size, 0 for an entry not read.
+uint32_t hid_ios16_entry(const uint8_t* in, uint32_t size, uint8_t* out) {
+  if (size < sizeof(HidEventHeader)) return 0;
+  HidEventHeader head;
+  memcpy(&head, in, sizeof head);
+  memcpy(out, &head, sizeof head);
+  uint32_t o = sizeof head, at = 0, count = 0;
+  auto fixed = [](double v) {
+    double f = v * 65536.0;
+    return static_cast<int32_t>(f > 2147483647.0 ? 2147483647.0 : f < -2147483648.0 ? -2147483648.0 : f);
+  };
+  while (at + sizeof(HidEventHeader) + 16 <= size) {
+    const uint8_t* e = in + at + sizeof(HidEventHeader);
+    uint32_t esize, type;
+    memcpy(&esize, e, 4);
+    memcpy(&type, e + 4, 4);
+    if (esize < 16 || at + sizeof(HidEventHeader) + esize > size) return 0;
+    if (type == 11 && esize == sizeof(HidDigitizerEventData)) {
+      HidDigitizerEventData s;
+      memcpy(&s, e, sizeof s);
+      struct {
+        uint32_t size, type, options;
+        uint8_t depth, reserved[3];
+        int32_t x, y, z;
+        uint32_t transducer_index, transducer_type, identity, event_mask, child_event_mask, button_mask;
+        int32_t tip_pressure, barrel_pressure, twist;
+        uint32_t orientation_type;
+        int32_t orientation[6];
+        uint32_t generation, will_update_mask, did_update_mask;
+      } t{};
+      static_assert(sizeof t == 0x68);
+      t.size = sizeof t;
+      t.type = s.type;
+      t.options = s.options;
+      t.depth = s.depth;
+      t.x = fixed(s.x), t.y = fixed(s.y), t.z = fixed(s.z);
+      t.transducer_index = s.transducer_index;
+      t.transducer_type = s.transducer_type;
+      t.identity = s.identity;
+      t.event_mask = s.event_mask;
+      t.child_event_mask = s.child_event_mask;
+      t.button_mask = s.button_mask;
+      t.tip_pressure = fixed(s.tip_pressure);
+      t.barrel_pressure = fixed(s.barrel_pressure);
+      t.twist = fixed(s.twist);
+      t.orientation_type = s.orientation_type;
+      const double orient[6] = {s.quality, s.density, s.irregularity, s.major_radius, s.minor_radius, s.accuracy};
+      for (int i = 0; i < 6; ++i) t.orientation[i] = fixed(orient[i]);
+      t.generation = s.generation;
+      t.will_update_mask = s.will_update_mask;
+      t.did_update_mask = s.did_update_mask;
+      memcpy(out + o, &t, sizeof t);
+      o += sizeof t;
+    } else if (type == 17 && esize == sizeof(HidPointerEventData)) {
+      HidPointerEventData s;
+      memcpy(&s, e, sizeof s);
+      struct {
+        uint32_t size, type, options;
+        uint8_t depth, reserved[3];
+        int32_t x, y, z;
+        uint32_t button_mask;
+      } t{};
+      static_assert(sizeof t == 0x20);
+      t.size = sizeof t;
+      t.type = s.type;
+      t.options = s.options;
+      t.depth = s.depth;
+      t.x = fixed(s.x), t.y = fixed(s.y), t.z = fixed(s.z);
+      t.button_mask = s.button_mask;
+      memcpy(out + o, &t, sizeof t);
+      o += sizeof t;
+    } else {
+      memcpy(out + o, e, esize);
+      o += esize;
+    }
+    at += sizeof(HidEventHeader) + esize;
+    ++count;
+  }
+  if (!count) return 0;
+  head.event_count = count;
+  memcpy(out, &head, sizeof head);
+  return o;
+}
 
 // A touch becomes what a digitizer driver reports: a hand event (the collection) with one
 // finger event per contact.
