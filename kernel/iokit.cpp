@@ -3118,6 +3118,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (!parse_matching(ms, &m)) { out.ret = kIOReturnBadArgument; return true; }
       std::vector<int> found = match_all(m);
       ILOG(kMissing, "IOKit match %s -> %zu", describe(m).c_str(), found.size());
+      if (found.empty() && identity::os_major() < 17) {
+        std::string what = describe(m);
+        if (!said_before(std::hash<std::string>()(what) ^ 0x1A6F00000000ull))
+          logf("iokit: iOS 16 matched nothing: %s", what.c_str());
+      }
       if (rq.id == 2873 || rq.id == 2880) out.ports.push_back(object_port(found.empty() ? -1 : found[0]));
       else out.ports.push_back(iterator_port(found));
       return true;
@@ -3709,6 +3714,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           }
         }
       } else if (cls == "IOMobileFramebufferShim") {
+        if (identity::os_major() < 17 && !said_before(0x1A6F0000ull | selector))
+          logf("iokit: iOS 16 IOMobileFramebuffer selector %u (scalars %zu, inband %zu, out %u/%u)", selector,
+               scalars.size(), inband.size(), scalar_out, inband_out);
         // The panel geometry (CLI --panel override or identity::get()). Everything else answers
         // success with zeros.
         if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
@@ -3773,6 +3781,18 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           // on screen instead of submitting another present for it. Keep the existing
           // surface selection for other masks, including requests without a mask.
           const bool cursor_only = active_mask == kCursorLayer;
+          if (ios16) {
+            static int told = 0;
+            if (told < 4) {
+              ++told;
+              iosurface::Props sp{};
+              void* sb = nullptr;
+              bool have = ids[1] && iosurface::hold(ids[1], &sp, &sb);
+              if (have) iosurface::unhold(ids[1]);
+              logf("iokit: iOS 16 SwapEnd swap %u layers %u %u %u %u (layer 0: %s %lux%lu)", ids[0], ids[1], ids[2],
+                   ids[3], ids[4], have ? "surface" : "no surface", (unsigned long)sp.width, (unsigned long)sp.height);
+            }
+          }
           Swap swap;
           swap.id = ids[0];
           for (int l = 1; !cursor_only && l <= 4 && !swap.surface; ++l) {
