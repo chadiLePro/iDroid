@@ -592,6 +592,10 @@ func backlightService(node *regNode, id *ids) *regNode {
 		return 0
 	}
 	most, mid, least := fixed("LmaxProduct"), fixed("LmidProduct"), fixed("LminProduct")
+	userMax := fixed("user-accessible-max-nits")
+	if userMax == 0 {
+		userMax = most
+	}
 	level := func(min, max, v uint64) vDict {
 		return vDict{{"min", vNum(min)}, {"max", vNum(max)}, {"value", vNum(v)}}
 	}
@@ -603,7 +607,13 @@ func backlightService(node *regNode, id *ids) *regNode {
 			{"BrightnessMicroAmps", level(0, milli(fixed("calibratedMaxCurrent")), milli(fixed("calibratedMidCurrent")))}}},
 		{"backlight-calibration-parameters", vDict{{"lMaxProduct", vNum(most)}, {"lMidProduct", vNum(mid)},
 			{"lMinProduct", vNum(least)}, {"lMaxPanel", vNum(most)}, {"lMidPanel", vNum(mid)},
-			{"lMinPanel", vNum(least)}, {"milliAmps2NitsScaleFactor", vNum(1 << 16)}}}}, id)
+			{"lMinPanel", vNum(least)}, {"milliAmps2NitsScaleFactor", vNum(1 << 16)},
+			// iOS 16's CoreBrightness (DisplayCreateWithID) reads these too and takes each
+			// number without a check: a missing one ended backboardd. The scale factor is
+			// 1.0, so a current here is the nits it gives.
+			{"current-for-max-backlight", vNum(most)}, {"current-for-mid-backlight", vNum(mid)},
+			{"hardware-max-current-limit", vNum(most)}, {"digital-dimming-min-nits", vNum(least)},
+			{"user-accessible-max-nits", vNum(userMax)}}}}, id)
 }
 
 func batteryService(id *ids) *regNode {

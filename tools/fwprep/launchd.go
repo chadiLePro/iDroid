@@ -684,6 +684,11 @@ func ownJobs(root string, lds map[string]any) bool {
 	// start and is started again unless it ended by itself (an iOS without the interface it
 	// uses).
 	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
+	if m := rootOSMajor(root); err == nil && m > 0 && m < 17 {
+		// Built against iOS 27's SDK, it links _LocationEssentials, which iOS 16 lacks:
+		// dyld ends it at each start. Treated as absent there.
+		err = os.ErrNotExist
+	}
 	if err == nil {
 		job := locationJob()
 		changed = changed || !reflect.DeepEqual(lds[locationJobKey], job)
@@ -693,6 +698,26 @@ func ownJobs(root string, lds map[string]any) bool {
 		changed = true
 	}
 	return changed
+}
+
+// rootOSMajor is the major version of the root's system (SystemVersion.plist), 0 if unknown.
+func rootOSMajor(root string) int {
+	b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"))
+	if err != nil {
+		return 0
+	}
+	var sv struct{ ProductVersion string }
+	if _, err := plist.Unmarshal(b, &sv); err != nil {
+		return 0
+	}
+	n := 0
+	for _, c := range sv.ProductVersion {
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
 }
 
 func jobCmd(args []string) error {
