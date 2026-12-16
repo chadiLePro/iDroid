@@ -2981,6 +2981,9 @@ void ios16_vsync_port(uint32_t type, uint32_t port) {
 }
 
 void ios16_vsync_enable(const std::vector<uint64_t>& scalars) {
+  if (scalars.size() >= 3 && scalars[2] != kIomfbVsyncType)
+    logf("iokit: iOS 16 notifications of type %llu %s (pid %d)", (unsigned long long)scalars[2], scalars[0] ? "on" : "off",
+         proc::self_pid());
   if (scalars.size() < 3 || scalars[2] != kIomfbVsyncType) return;
   std::lock_guard<std::mutex> hold(g_vsync16.lock);
   g_vsync16.func = scalars[0];

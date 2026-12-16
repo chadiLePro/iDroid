@@ -44,6 +44,26 @@
 #include "vm.h"
 
 namespace idroid {
+
+namespace {
+// iOS 16 bring-up: which programs start, and where the display's two (backboardd, which
+// composites, and SpringBoard, which draws the Home Screen) are 75 s into their run: every
+// thread's guest pc and frames (dump_guest_threads), with their unimplemented calls logged.
+void* ios16_dump_later(void*) {
+  sleep(75);
+  logf("ikernel: iOS 16 threads of pid %d:", proc::self_pid());
+  kill(getpid(), kDumpSignal);
+  return nullptr;
+}
+
+void ios16_watch(const char* base, const char* path) {
+  logf("ikernel: iOS 16 exec pid %d %s", proc::self_pid(), path);
+  if (strcmp(base, "backboardd") != 0 && strcmp(base, "SpringBoard") != 0) return;
+  g_log_mask |= static_cast<uint32_t>(Log::kMissing);
+  pthread_t t;
+  if (create_host_thread(&t, nullptr, ios16_dump_later, nullptr) == 0) pthread_detach(t);
+}
+}  // namespace
 extern char g_exe_path[1024];
 }
 
@@ -428,6 +448,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     const char* base = strrchr(resolved, '/');
     prctl(PR_SET_NAME, base ? base + 1 : resolved, 0, 0, 0);
     log_program(base ? base + 1 : resolved);
+    if (identity::os_major() < 17 && !identity::mac()) ios16_watch(base ? base + 1 : resolved, resolved);
   }
 
   ILOG(kLoad, "exec %s: fd0 %s", resolved, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
