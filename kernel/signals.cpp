@@ -1149,6 +1149,36 @@ bool probe_hit(ucontext_t* uc) {
   return false;
 }
 
+// The host mappings of the guest's heap range that are not private anonymous memory (a
+// shared or file-backed page there is memory that another address can write), and the
+// mapping of each register that points into it: a heap overwritten from elsewhere shows.
+static void log_heap_mappings(const uint64_t* regs) {
+  static char buf[1 << 17];
+  int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  size_t n = 0;
+  for (ssize_t r; n < sizeof buf - 1 && (r = read(fd, buf + n, sizeof buf - 1 - n)) > 0;) n += static_cast<size_t>(r);
+  close(fd);
+  buf[n] = 0;
+  int shown = 0;
+  for (char* line = buf; *line && shown < 160;) {
+    char* end = strchr(line, '\n');
+    if (end) *end = 0;
+    unsigned long long lo = 0, hi = 0;
+    char perms[8] = {};
+    if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) == 3 && hi > 0x500000000ull && lo < 0x780000000ull) {
+      bool special = perms[3] == 's' || strchr(line, '/') || strstr(line, "memfd") || strstr(line, "twice");
+      for (int i = 0; i < 29 && !special; ++i) special = regs[i] >= lo && regs[i] < hi;
+      if (special) {
+        logf("  map %s", line);
+        ++shown;
+      }
+    }
+    if (!end) break;
+    line = end + 1;
+  }
+}
+
 void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
   auto& m = uc->uc_mcontext;
   if (sig == SIGTRAP || sig == SIGSEGV) kevent::dump_recent();
@@ -1161,6 +1191,7 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
          (unsigned long long)(i + 2 < 31 ? m.regs[i + 2] : 0), i + 3,
          (unsigned long long)(i + 3 < 31 ? m.regs[i + 3] : 0));
   log_guest_frames(m.regs[29]);
+  if (sig == SIGSEGV || sig == SIGBUS) log_heap_mappings(reinterpret_cast<const uint64_t*>(m.regs));
   log_crash_messages();
 }
 

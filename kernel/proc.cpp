@@ -58,6 +58,13 @@ void* ios16_dump_later(void*) {
 
 void ios16_watch(const char* base, const char* path) {
   logf("ikernel: iOS 16 exec pid %d %s", proc::self_pid(), path);
+  // The store's daemon and app: their address space changes, for a heap that something
+  // else writes, and what they ask for that is missing.
+  if (!strcmp(base, "itunesstored") || !strcmp(base, "AppStore")) {
+    g_log_mask |= static_cast<uint32_t>(Log::kMissing) | static_cast<uint32_t>(Log::kVm);
+    proc::g_stderr_to_log = true;
+    return;
+  }
   if (strcmp(base, "backboardd") != 0 && strcmp(base, "SpringBoard") != 0) return;
   g_log_mask |= static_cast<uint32_t>(Log::kMissing);
   proc::g_stderr_to_log = true;
@@ -284,7 +291,8 @@ int guest_env(const char* gpath, const char** out) {
   // iOS 16 bring-up: the window server's uncaught exceptions, with their
   // first throw call stack, on stderr (CFLog), which comes to this log (B_write).
   if (identity::os_major() < 17 && !identity::mac() &&
-      std::string_view(gpath).ends_with("/backboardd"))
+      (std::string_view(gpath).ends_with("/backboardd") || std::string_view(gpath).ends_with("/itunesstored") ||
+       std::string_view(gpath).ends_with("/AppStore")))
     out[n++] = "CFLOG_FORCE_STDERR=1";
   // The Maps widget can request a snapshot before loading Metal. Load its MapKit
   // adapter at exec, only where installed and without replacing a developer's override.
