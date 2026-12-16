@@ -367,7 +367,7 @@ final class FirmwareDownload {
     // ---- the members ----
 
     void fetch(Member m) throws IOException {
-        if (m.method == 8 && m.size > (256L << 20))
+        if (m.method == 8 && m.size > (4L << 30))  // iOS 16's OS cryptex inflates to 2.9 GB
             throw new Failed("deflated member of " + m.size + " bytes", false);
         File part = part(context, m.name), whole = file(context, m.name), list = chunks(context, m.name);
         long size = m.compressedSize;

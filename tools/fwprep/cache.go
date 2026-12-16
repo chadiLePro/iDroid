@@ -28,7 +28,7 @@ import (
 // signed pointer is the plain pointer. This does once, in place, what the kernel and dyld
 // would do at every boot:
 //
-//   - applies slide info v5 with slide 0: every chained rebase becomes the raw pointer
+//   - applies slide info v5 (v3 for iOS 16) with slide 0: every chained rebase becomes the raw pointer
 //     (regular: value_add + offset | high8 << 56; auth: value_add + offset, no signature);
 //   - rewrites `mrs xN, tpidrro_el0` to `mov xN, x18` in executable mappings (Linux keeps
 //     TPIDRRO_EL0 at zero; ikernel keeps the guest's thread pointer in x18, which Apple's
@@ -316,7 +316,7 @@ func applySlideV5(b []byte, m mapping) (int, error) {
 		return 0, fmt.Errorf("short slide info (mapping at %#x)", m.addr)
 	}
 	version, pageSize, count := le.Uint32(s), le.Uint32(s[4:]), le.Uint32(s[8:])
-	if version != 5 {
+	if version != 5 && version != 3 {
 		return 0, fmt.Errorf("slide info v%d not handled (mapping at %#x)", version, m.addr)
 	}
 	if uint64(count)*2+24 > uint64(len(s)) {
@@ -335,13 +335,25 @@ func applySlideV5(b []byte, m mapping) (int, error) {
 				return fixed, fmt.Errorf("rebase chain out of range (mapping at %#x)", m.addr)
 			}
 			raw := le.Uint64(b[loc:])
-			offset := raw & (1<<34 - 1)
-			next := (raw >> 52) & 0x7FF
-			var value uint64
-			if raw>>63 != 0 {
-				value = valueAdd + offset
+			var value, next uint64
+			if version == 3 {
+				// v3 (iOS 16): next at bit 51; an auth rebase is a 32-bit offset from
+				// auth_value_add, a plain one the address's low 43 bits and its top byte
+				// at bits 43-50.
+				next = (raw >> 51) & 0x7FF
+				if raw>>63 != 0 {
+					value = valueAdd + raw&0xFFFFFFFF
+				} else {
+					value = raw&(1<<43-1) | (raw&0x0007F80000000000)<<13
+				}
 			} else {
-				value = (valueAdd + offset) | ((raw>>34)&0xFF)<<56
+				offset := raw & (1<<34 - 1)
+				next = (raw >> 52) & 0x7FF
+				if raw>>63 != 0 {
+					value = valueAdd + offset
+				} else {
+					value = (valueAdd + offset) | ((raw>>34)&0xFF)<<56
+				}
 			}
 			le.PutUint64(b[loc:], value)
 			fixed++
@@ -662,9 +674,15 @@ var macCodePatches = []codePatch{
 	{addr: 0x181E8C00C, expect: []uint32{0x39556108}, words: []uint32{0x52800008}},
 }
 
+// iOS 16.6.1 (20G81): no workarounds ported yet (see codePatches for what each fixes).
+var ios16CodePatches = []codePatch{}
+
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
 var patchesByCache = map[string][]codePatch{
+	// iOS 16.6.1 (20G81, iPhone14,7): codePatches target 27.2.1 addresses and do not
+	// apply here. None of them is ported yet: the cache is only rebased.
+	"27d5ae9924ff3d2fa638299d9d9e7865": ios16CodePatches,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
 }

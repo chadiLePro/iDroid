@@ -20,14 +20,15 @@ import (
 // The IPSW and the members of it the app downloads, with their sizes unpacked: as in
 // FirmwareDownload.java, which changes with them (it has the device tree's packed size).
 const (
-	ipswSize       = 11435790353
-	systemImage    = "141-10327-223.dmg.aea"
-	systemSize     = 8388608000
-	cryptexImage   = "141-09773-235.dmg.aea"
-	cryptexSize    = 2415919104
+	// iOS 16.6.1 (20G81): plain UDIF images; the OS cryptex is deflated in the IPSW.
+	ipswSize       = 6767482449
+	systemImage    = "096-57494-082.dmg"
+	systemSize     = 5228526978
+	cryptexImage   = "096-57564-083.dmg"
+	cryptexSize    = 2902458368
 	deviceTree     = "DeviceTree.d27ap.im4p"
 	deviceTreeDir  = "Firmware/all_flash/" // in the IPSW; the download keeps the base name
-	deviceTreeSize = 51568
+	deviceTreeSize = 49769
 )
 
 // A device's firmware: its IPSW and the members of it install reads. A watch has no OS
@@ -59,6 +60,10 @@ var firmwares = map[string]firmwareSet{
 	"iPad14,1": {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j310ap.im4p", 40079},
 }
 
+// deflatedMembers are large images an IPSW compresses: install unpacks them to a file
+// first (localIPSW.extractFile) instead of reading them in place.
+var deflatedMembers = map[string]bool{"096-57564-083.dmg": true}
+
 // members are what install reads of the firmware's IPSW, the device tree first; the
 // large AEA images are read in place, so they must be stored, not compressed.
 func (f firmwareSet) members() []ipswMember {
@@ -67,7 +72,7 @@ func (f firmwareSet) members() []ipswMember {
 		m = append(m, ipswMember{f.appCryptexImage, f.appCryptexSize, false})
 	}
 	if f.cryptexImage != "" {
-		m = append(m, ipswMember{f.cryptexImage, f.cryptexSize, true})
+		m = append(m, ipswMember{f.cryptexImage, f.cryptexSize, !deflatedMembers[f.cryptexImage]})
 	}
 	return append(m, ipswMember{f.systemImage, f.systemSize, true})
 }

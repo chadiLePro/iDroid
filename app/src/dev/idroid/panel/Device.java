@@ -16,14 +16,20 @@ import java.nio.file.Files;
  * a time and records its model in files/device, absent for the phone.
  */
 enum Device {
-    PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "27.2.1", "24B156", null,
-            "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/"
-                    + "iPhone14,7_27.2.1_24B156_Restore.ipsw",
-            11435790353L,
-            new String[] {"Firmware/all_flash/DeviceTree.d27ap.im4p", "141-09773-235.dmg.aea", "141-10327-223.dmg.aea"},
-            new long[] {51588L, 2415919104L, 8388608000L},
-            new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
-            50_000_000_000L, 1170f / 2532f, 1170),
+    /**
+     * iPhone 14 on iOS 16.6.1 (20G81). Its images are plain UDIF disk images, not AEA archives,
+     * and the OS cryptex is deflated in the IPSW (FirmwareDownload inflates it after download).
+     * Apple serves this IPSW from updates.cdn-apple.com; ipsw.me redirects to it.
+     */
+    PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "16.6.1", "20G81", null,
+            "https://ipsw.me/download/iPhone14,7/20G81",
+            6767482449L,
+            new String[] {"Firmware/all_flash/DeviceTree.d27ap.im4p", "096-57564-083.dmg", "096-57494-082.dmg"},
+            // The ZIP stores 49789 bytes for the tree (49769 inflated) and 1124023445 for the
+            // cryptex (2902458368 inflated). The System image is stored.
+            new long[] {49789L, 1124023445L, 5228526978L},
+            new long[] {5_228_526_978L, 2_902_458_368L, 10_000_000L, 10_000_000L, 300_000_000L},
+            40_000_000_000L, 1170f / 2532f, 1170),
     /** Apple Watch Series 9, 41 mm. Its firmware has no OS cryptex: the shared cache is on the System volume. */
     WATCH("Watch7,1", "Apple Watch Series 9", "Apple Watch", "watchOS", "27.2", "24S118", "watch",
             "https://updates.cdn-apple.com/2026FallFCS/fullrestores/142-48899/8300757E-0764-4393-ACB8-F3B486BF7D19/"
