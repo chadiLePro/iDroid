@@ -51,7 +51,7 @@ final class GuestFiles {
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
         daemonJobs(c, root);
         shallowFramebuffer(root);
-        if (device == Device.PHONE && device.version.startsWith("16.")) clearReduceTransparency(root);
+        if (device == Device.PHONE && device.version.startsWith("16.")) reduceMotion(root);
         timeZone(root, device);
         registry(c, root);
         if (enableCamera) camera(c, root);
@@ -187,15 +187,32 @@ final class GuestFiles {
     }
 
     /**
-     * iOS 16: remove the Reduce Transparency managed preference an earlier build wrote (its
-     * com.apple.Accessibility.plist under Managed Preferences is ours alone, the
-     * configuration-profile location), so SpringBoard's materials are drawn with their live
-     * backdrop blur again. The blur can still make backboardd fault (reims-vgpu's vertex pool
-     * overflow), which the user has accepted.
+     * iOS 16 on this phone's GPU: Reduce Motion, a managed preference of the user, so SpringBoard
+     * cross-fades instead of running the heavy zoom/parallax transitions. The costliest GPU work
+     * here is first-use Metal pipeline compilation (precompiled pipelines are off on this GPU):
+     * each new animation compiles shaders the first time and hitches, and Reduce Motion cuts how
+     * many of those run, for steadier pacing. It keeps the live backdrop blur (that is Reduce
+     * Transparency, a different key, left off). The managed-preferences com.apple.Accessibility
+     * plist is ours alone (the configuration-profile location), so the whole file is rewritten
+     * each boot: that also clears the Reduce Transparency key an earlier build may have written.
+     * ReduceMotionEnabled is UIAccessibility's backing key (libAccessibility).
      */
-    private static void clearReduceTransparency(File root) {
+    private static void reduceMotion(File root) {
         File f = new File(root, "private/var/Managed Preferences/mobile/com.apple.Accessibility.plist");
-        if (f.exists() && !f.delete()) Log.w(TAG, "cannot remove " + f);
+        try {
+            if (!f.getParentFile().isDirectory() && !f.getParentFile().mkdirs()) throw new IOException("no " + f.getParent());
+            String plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                    + "<plist version=\"1.0\">\n<dict>\n\t<key>ReduceMotionEnabled</key>\n\t<true/>\n</dict>\n</plist>\n";
+            File fresh = new File(f.getPath() + ".new");
+            try (OutputStream out = new FileOutputStream(fresh)) {
+                out.write(plist.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            fresh.setReadable(true, false);
+            if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
+        } catch (IOException e) {
+            Log.w(TAG, "cannot set Reduce Motion", e);
+        }
     }
 
     /**
