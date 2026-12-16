@@ -714,6 +714,13 @@ var ios16CodePatches = []codePatch{
 	// window server's _lph pipelines are refused and backboardd aborts ("Metal failed to
 	// build render pipeline"). bl supportsRasterOrderGroups -> mov w0, #0.
 	{addr: 0x188770120, expect: []uint32{0x94056068}, words: []uint32{0x52800000}},
+	// CA::OGL::Context::copy_destination: never the in-place copy (fragment inplace_copy_lph,
+	// which needs raster order groups): cbz w0 -> b to the copy through a new surface.
+	{addr: 0x1885D5200, expect: []uint32{0x34000280}, words: []uint32{0x14000014}},
+	// CA::OGL::MetalContext::warmup_shaders: none. Its list holds pipelines this GPU's host
+	// refuses (inplace_copy_lph, raster order groups) whatever the context's features, and
+	// a refused pipeline aborts backboardd. Pipelines are made as they are first drawn.
+	{addr: 0x18876D118, expect: []uint32{0xD503237F, 0x6DB923E9}, words: []uint32{0xD65F03C0}},
 }
 
 // The patches of the caches that have their own, by the UUID in the main file's header;
@@ -1256,8 +1263,8 @@ func patchCache(dir string) error {
 // (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
-	watchCachePatchVersion = "2\n"                  // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-12-ios16-rog\n" // 12: iOS 16 no raster order groups; 11: iOS 16 app trust; 10: iOS 16 SpringBoard activation; 9: iOS 16 mediaserverd shader preload; 8: iOS 16 software compositor; 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search
+	watchCachePatchVersion = "2\n"                     // 1: the empty face gallery; 2: appsRestoreFile
+	phoneCachePatchVersion = "phone-14-ios16-warmup\n" // 14: iOS 16 no shader warmup; 13: iOS 16 no in-place copy; 12: iOS 16 no raster order groups; 11: iOS 16 app trust; 10: iOS 16 SpringBoard activation; 9: iOS 16 mediaserverd shader preload; 8: iOS 16 software compositor; 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search
 )
 
 func refreshCachePatches(root string) error {
