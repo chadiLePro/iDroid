@@ -207,6 +207,10 @@
     <string name="settings_nav_bar_off">Hidden; a swipe from the bottom edge can bring it back</string>
     <string name="settings_camera">iPhone camera</string>
     <string name="dynamic_island">Dynamic Island</string>
+    <string name="rounded_corners">Rounded corners</string>
+    <string name="rounded_corners_detail">Round the screen\'s corners as an iPhone\'s are. From the next time iDroid opens.</string>
+    <string name="home_screen">Use as home screen</string>
+    <string name="home_screen_detail">Android\'s Home button opens iOS, and goes to iOS\'s Home Screen when iOS is open. Pick iDroid in the list that opens; turn this off or pick another app there to go back.</string>
     <string name="gpu_trace_passes">GPU pass timing</string>
     <string name="gpu_fast_fetch">Faster effects (experimental)</string>
     <string name="gpu_fast_fetch_detail">Skips a slow step before blur and material effects on GPUs like Samsung\'s Xclipse. Faster, but corners or button colours may look wrong. From the next iOS boot.</string>

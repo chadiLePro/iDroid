@@ -435,6 +435,12 @@ public final class SettingsActivity extends Activity {
             ui.switchRow(guest, getString(R.string.dynamic_island), getString(R.string.dynamic_island_detail),
                     prefs.getBoolean(DynamicIsland.ENABLED, false),
                     (button, checked) -> prefs.edit().putBoolean(DynamicIsland.ENABLED, checked).apply());
+            ui.switchRow(guest, getString(R.string.rounded_corners), getString(R.string.rounded_corners_detail),
+                    prefs.getBoolean(IslandOverlay.CORNERS, true),
+                    (button, checked) -> prefs.edit().putBoolean(IslandOverlay.CORNERS, checked).apply());
+            ui.switchRow(guest, getString(R.string.home_screen), getString(R.string.home_screen_detail),
+                    HomeScreen.enabled(this),
+                    (button, checked) -> HomeScreen.set(this, checked));
             row(guest, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
             boolean optedIn = MicLink.optedIn(this);
             micEnabled = MicLink.enabled(this);

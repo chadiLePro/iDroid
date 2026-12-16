@@ -831,6 +831,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     private volatile Runnable onIsland;
 
+    /** The panel's quarter turns on the view (0 = portrait; 1 = turned 270 degrees). */
+    int quarterTurns() {
+        synchronized (lock) { return quarterTurns; }
+    }
+
     /** The island's housing (IslandOverlay), told like onLayout. */
     void onIsland(Runnable r) {
         onIsland = r;

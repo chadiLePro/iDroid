@@ -240,8 +240,9 @@ public final class MainActivity extends Activity {
         root.addView(content, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-        if (device == Device.PHONE && IslandOverlay.enabled(this))
-            root.addView(new IslandOverlay(this, panel), new android.widget.FrameLayout.LayoutParams(
+        if (device == Device.PHONE && (IslandOverlay.island(this) || IslandOverlay.corners(this)))
+            root.addView(new IslandOverlay(this, panel, IslandOverlay.island(this), IslandOverlay.corners(this)),
+                    new android.widget.FrameLayout.LayoutParams(
                     android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                     android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
         performance = new PerformanceOverlay(this, panel);
@@ -271,6 +272,10 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         if (ACTION_MAC_RESTARTED.equals(intent.getAction())) {
             if (!isFinishing() && !isDestroyed()) recreate();
+            return;
+        }
+        if (HomeScreen.isHome(intent) && hasWindowFocus() && panel != null && !mac && panel.showsIos()) {
+            panel.home();  // iDroid is the home screen and iOS is in front: Home is iOS's
             return;
         }
         if (hasWindowFocus()) GuestClipboard.onPanelFocus(this);
