@@ -50,6 +50,16 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Offer iDroid as a Home app: the user may set it as the default home screen
+                 (Android Settings > Apps > Default apps > Home app), so pressing Home opens
+                 iOS. HOME needs DEFAULT to be chosen. The system home key still returns here
+                 even if iOS has not finished booting, and the user can pick another home app
+                 back from Settings. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- A long press on the app's icon: the settings. -->
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
