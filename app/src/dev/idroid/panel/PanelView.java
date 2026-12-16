@@ -116,6 +116,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private boolean zooming;          // main thread: the gesture under way is the view's
     private float zoomFrom, zoomSpan, zoomAtX, zoomAtY;  // main thread: the panel point between the fingers
     private Runnable onLayout;
+    /** Told whenever the panel's rectangle or orientation settles, so IslandOverlay can redraw. */
+    private final java.util.List<Runnable> islandListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final android.graphics.Path outline = new android.graphics.Path();  // guarded by lock
     /**
      * A watch seen from an angle (WatchCase turns it): the picture is drawn through this, and a
@@ -739,6 +741,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         placeLayer();
         Runnable told = onLayout;
         if (told != null) post(told);
+        for (Runnable tellIsland : islandListeners) post(tellIsland);
     }
 
     /**
@@ -832,6 +835,16 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     /** The panel's rectangle in this view, and how many of this screen's pixels one of its own is. */
+    /** How the panel is turned on this screen: 0 portrait, 1/2/3 each a further quarter turn. */
+    int quarterTurns() {
+        synchronized (lock) { return quarterTurns; }
+    }
+
+    /** Register a redraw for IslandOverlay; called after each layout or orientation change. */
+    void onIsland(Runnable r) {
+        islandListeners.add(r);
+    }
+
     void screen(RectF out) {
         synchronized (lock) { out.set(screen); }
     }
