@@ -1176,6 +1176,16 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       // or the GPU host's linear images' alignment where it is more (gpu::surface_row_alignment),
       // as reims-vgpu's guest kext updates IOSurfaceRoot's limits with it.
       const uint32_t mask = gpu::surface_row_alignment() - 1;
+      if (identity::os_major() < 17 && !identity::mac()) {
+        // iOS 16's (_iosConnectInitalize: 24 bytes, all 32-bit; a version other than 1 at
+        // 0x16 closes IOSurface.framework's connection, and no surface is ever looked up).
+        struct_out.assign(24, 0);
+        const uint32_t v16[5] = {mask, mask, 16384 * 16, 16384, 16384};
+        memcpy(struct_out.data(), v16, sizeof v16);
+        const uint16_t one16 = 1;
+        memcpy(struct_out.data() + 0x16, &one16, 2);
+        return 0;
+      }
       uint32_t align_masks[2] = {mask, mask};
       memcpy(struct_out.data(), align_masks, sizeof align_masks);
       uint64_t v[3] = {16384ull * 16, 16384, 16384};
