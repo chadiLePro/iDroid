@@ -674,8 +674,17 @@ var macCodePatches = []codePatch{
 	{addr: 0x181E8C00C, expect: []uint32{0x39556108}, words: []uint32{0x52800008}},
 }
 
-// iOS 16.6.1 (20G81): no workarounds ported yet (see codePatches for what each fixes).
-var ios16CodePatches = []codePatch{}
+// iOS 16.6.1 (20G81): the workarounds of codePatches ported so far, at 20G81's addresses
+// (found by symbol in its QuartzCore).
+var ios16CodePatches = []codePatch{
+	// No Metal device: the window server composites in software. iOS 16's server class is
+	// still EAGLServer: CA::WindowServer::EAGLServer::renderer() becomes a jump to
+	// CA::WindowServer::Server::sw_renderer() (its pacibsp, a no-op with the keys off).
+	// Without it renderer() has nothing and the panel stays black.
+	{addr: 0x1885BABA0, expect: []uint32{0xD503237F}, words: []uint32{branch(0x1885BABA0, 0x1887E43A8)}},
+	// CAMetalContextCreate() waits for an IOAcceleratorES service: return NULL at once.
+	{addr: 0x18865C6F8, expect: []uint32{0xD503237F, 0xA9BE4FF4}, words: []uint32{0xD2800000, 0xD65F03C0}},
+}
 
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
@@ -1217,8 +1226,8 @@ func patchCache(dir string) error {
 // (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
-	watchCachePatchVersion = "2\n"               // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-7-library\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search
+	watchCachePatchVersion = "2\n"                 // 1: the empty face gallery; 2: appsRestoreFile
+	phoneCachePatchVersion = "phone-8-ios16-cpu\n" // 8: iOS 16 software compositor; 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search
 )
 
 func refreshCachePatches(root string) error {
