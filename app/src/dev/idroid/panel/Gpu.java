@@ -145,9 +145,9 @@ final class Gpu {
     }
 
     /**
-     * The phone's iOS 16: the Metal bundle and the GPU's compatibility stubs are built for
-     * iOS 27, and fwprep turns its window server to the CPU renderer (ios16CodePatches), which
-     * ikernel does not undo there. Its frames come only on the CPU's path, so it boots so.
+     * The phone's iOS 16: fwprep turns its window server to the CPU renderer
+     * (ios16CodePatches), and its frames come on the CPU's path. The GPU, where there is
+     * one, draws for its apps alone (attempts: --gpu-not backboardd).
      */
     static boolean cpuOnlySystem(Context c) {
         Device d = Device.current(c);
@@ -162,7 +162,7 @@ final class Gpu {
         if (!supportsHost()) return Collections.emptyList();
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
-        if (!host.exists() || new File(home, "no-gpu").exists() || cpuOnlySystem(c)) return Collections.emptyList();
+        if (!host.exists() || new File(home, "no-gpu").exists()) return Collections.emptyList();
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
@@ -332,7 +332,8 @@ final class Gpu {
 
     private static List<Attempt> attempts(Context c, File home, Device device) {
         boolean shim = new File(c.getApplicationInfo().nativeLibraryDir, SHIM).isFile();
-        boolean appsOnly = device != Device.MAC && new File(home, "gpu-apps-only").exists();
+        // iOS 16's window server stays on the CPU (cpuOnlySystem); its apps may have Metal.
+        boolean appsOnly = device != Device.MAC && (new File(home, "gpu-apps-only").exists() || cpuOnlySystem(c));
         return attempts(device, drivers(c, home), shim, appsOnly, cpuAllowed(c, home));
     }
 

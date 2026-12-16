@@ -16,6 +16,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -239,19 +241,28 @@ void make_dynamic_region(const char* guest_dir) {
 // another cache: left alone.
 void restore_metal_compositor() {
   struct Word { uint64_t addr; uint32_t patched, original; };
-  static const Word kWords[] = {
+  static const Word kWords27[] = {
       {0x184301BB4, 0x140DBE09, 0xD503237F},  // AccelServer::renderer: b sw_renderer / pacibsp
       {0x1846BA540, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
       {0x1846BA544, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
   };
-  for (const Word& w : kWords) {
+  // iOS 16.6.1 (20G81): fwprep's ios16CodePatches.
+  static const Word kWords16[] = {
+      {0x1885BABA0, 0x1408A602, 0xD503237F},  // EAGLServer::renderer: b sw_renderer / pacibsp
+      {0x18865C6F8, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
+      {0x18865C6FC, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
+  };
+  const bool ios16 = identity::os_major() < 17;
+  const Word* const words = ios16 ? kWords16 : kWords27;
+  const size_t count = ios16 ? std::size(kWords16) : std::size(kWords27);
+  for (const Word& w : std::span(words, count)) {
     auto* p = reinterpret_cast<uint32_t*>(w.addr);
     if (!vm::range_in_guest(w.addr, 4) || (*p != w.patched && *p != w.original)) {
       logf("ikernel: the cache's QuartzCore is not the one known: the window server stays on the CPU");
       return;
     }
   }
-  for (const Word& w : kWords)
+  for (const Word& w : std::span(words, count))
     if (*reinterpret_cast<uint32_t*>(w.addr) != w.original && !vm::write_code(w.addr, &w.original, 4))
       fatal("cache code at %#llx: %s", (unsigned long long)w.addr, strerror(errno));
 }
