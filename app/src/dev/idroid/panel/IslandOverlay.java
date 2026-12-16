@@ -27,6 +27,8 @@ final class IslandOverlay extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF screen = new RectF();
     private final RectF rect = new RectF();
+    private final RectF near2 = new RectF();
+    private final android.graphics.Matrix turn = new android.graphics.Matrix();
     private final Path path = new Path();
     private final int[] here = new int[2], there = new int[2];
 
@@ -80,12 +82,41 @@ final class IslandOverlay extends View {
             path.addRoundRect(rect, r, r, Path.Direction.CW);
             c.drawPath(path, paint);
         }
+        c.restore();
         if (island) {
+            // Where iOS puts its island, on the view: turned as the picture is.
             float y = top + TOP_PT * s;
             rect.set(-WIDTH_PT * s / 2, y, WIDTH_PT * s / 2, y + HEIGHT_PT * s);
-            float r = rect.height() / 2;
+            turn.reset();
+            if (q != 0) turn.postRotate(q == 1 ? 270f : (q == 2 ? 180f : 90f));
+            turn.postTranslate(screen.centerX() + there[0] - here[0], screen.centerY() + there[1] - here[1]);
+            turn.mapRect(rect);
+            coverCamera(rect, Math.min(rect.width(), rect.height()));
+            float r = Math.min(rect.width(), rect.height()) / 2;
             c.drawRoundRect(rect, r, r, paint);
         }
-        c.restore();
+    }
+
+    /**
+     * The phone's own front camera, where its hole in the display (DisplayCutout) is beside the
+     * island: the housing grows to cover it, as an iPhone's island is around its camera. Only a
+     * hole within one island height of the housing is taken, so a cutout elsewhere changes
+     * nothing; the housing keeps iOS's place, which an active island grows out of.
+     */
+    private void coverCamera(RectF pill, float near) {
+        android.view.WindowInsets insets = getRootWindowInsets();
+        android.view.DisplayCutout cutout = insets != null ? insets.getDisplayCutout() : null;
+        if (cutout == null) return;
+        for (android.graphics.Rect hole : cutout.getBoundingRects()) {
+            if (hole.isEmpty()) continue;
+            near2.set(hole);
+            near2.offset(-here[0], -here[1]);  // the window's coordinates, on this view
+            float cx = near2.centerX(), cy = near2.centerY();
+            if (cx < pill.left - near || cx > pill.right + near || cy < pill.top - near || cy > pill.bottom + near)
+                continue;
+            float m = Math.max(near2.width(), near2.height()) * 0.15f;  // a margin round the lens
+            near2.inset(-m, -m);
+            pill.union(near2);
+        }
     }
 }
