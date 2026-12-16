@@ -19,10 +19,12 @@ enum Device {
     /**
      * iPhone 14 on iOS 16.6.1 (20G81). Its images are plain UDIF disk images, not AEA archives,
      * and the OS cryptex is deflated in the IPSW (FirmwareDownload inflates it after download).
-     * Apple serves this IPSW from updates.cdn-apple.com; ipsw.me redirects to it.
+     * The URL is Apple's own (as AppleDB lists it): ranges must come straight from Apple's
+     * CDN, whose Content-Range must report the size below.
      */
     PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "16.6.1", "20G81", null,
-            "https://ipsw.me/download/iPhone14,7/20G81",
+            "https://updates.cdn-apple.com/2023SummerFCS/fullrestores/042-44329/17C4DE84-C4BB-492B-AE32-AA9D84354BB7/"
+                    + "iPhone14,7_16.6.1_20G81_Restore.ipsw",
             6767482449L,
             new String[] {"Firmware/all_flash/DeviceTree.d27ap.im4p", "096-57564-083.dmg", "096-57494-082.dmg"},
             // The ZIP stores 49789 bytes for the tree (49769 inflated) and 1124023445 for the
