@@ -189,6 +189,7 @@ void map_cache_file(const char* host_path, bool first) {
     g_cache.size = rd<uint64_t>(hdr + 0xE8);  // sharedRegionSize
     g_cache.dynamic_offset = rd<uint64_t>(hdr + 0x1F0);
     g_cache.dynamic_size = rd<uint64_t>(hdr + 0x1F8);
+    g_cache.mapping_offset = rd<uint32_t>(hdr + 0x10);
     struct stat st;
     fstat(fd, &st);
     // As the guest's stat reports it: dyld compares the two.
@@ -211,7 +212,9 @@ void make_dynamic_region(const char* guest_dir) {
     fatal("dynamic region: %s", strerror(errno));
   vm::mark(addr, len, true);
   auto* p = reinterpret_cast<uint8_t*>(addr);
-  memcpy(p, "dyld_data    v3", 16);
+  // iOS 16's dyld (a header that ends at 0x200) reads v0: the magic and the FileIdTuple
+  // alone, at the same offsets as below. The fields after them are left unread there.
+  memcpy(p, g_cache.mapping_offset <= 0x200 ? "dyld_data    v0" : "dyld_data    v3", 16);
   uint32_t fsid[2] = {static_cast<uint32_t>(g_cache.dev), 0};
   uint32_t objid[2] = {static_cast<uint32_t>(g_cache.ino), static_cast<uint32_t>(g_cache.ino >> 32)};
   memcpy(p + 16, fsid, 8);
