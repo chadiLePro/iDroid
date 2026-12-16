@@ -3719,7 +3719,37 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                scalars.size(), inband.size(), scalar_out, inband_out);
         // The panel geometry (CLI --panel override or identity::get()). Everything else answers
         // success with zeros.
-        if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
+        if (selector == 3 && scalar_out >= 1 && identity::os_major() < 17) {
+          // GetLayerDefaultSurface(width, height) -> an IOSurface's send right
+          // (kern_GetLayerDefaultSurface, iOS 16): the surface iOS 16's software compositor
+          // draws the panel into and swaps. 27.2.1 makes its own and never asks. A BGRA
+          // surface of the panel's size, made as IOSurfaceRoot's create makes one.
+          iosurface::Props sp{};
+          sp.width = scalars.size() > 0 && scalars[0] ? scalars[0] : kPanelWidth;
+          sp.height = scalars.size() > 1 && scalars[1] ? scalars[1] : kPanelHeight;
+          sp.pixel_format = 0x42475241;  // 'BGRA'
+          sp.bytes_per_element = 4;
+          sp.element_width = sp.element_height = 1;
+          std::vector<uint64_t> so_scal;
+          std::vector<uint8_t> created;
+          int32_t r = iosurface::layout(sp) ? iosurface::method(0, {}, std::string(), &sp, so_scal, created)
+                                            : kIOReturnBadArgument;
+          uint32_t sid = 0;
+          if (!r && created.size() >= 0x1c) memcpy(&sid, created.data() + 0x18, 4);
+          std::vector<uint64_t> port_out;
+          std::vector<uint8_t> unused;
+          if (!r && sid) r = iosurface::method(35, {sid}, std::string(), nullptr, port_out, unused);
+          if (r || port_out.empty()) {
+            logf("iokit: iOS 16 GetLayerDefaultSurface %llux%llu failed: %#x", (unsigned long long)sp.width,
+                 (unsigned long long)sp.height, r);
+            out.ret = r ? r : kIOReturnNoMemory;
+            return true;
+          }
+          if (!said_before(0x1A6F0003ull))
+            logf("iokit: iOS 16 GetLayerDefaultSurface -> surface %u (%llux%llu)", sid,
+                 (unsigned long long)sp.width, (unsigned long long)sp.height);
+          oscal[0] = port_out[0];
+        } else if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
           oscal[0] = kPanelWidth;
           oscal[1] = kPanelHeight;
         } else if (selector == 28 && scalar_out >= 1) {  // GetDotPitch
@@ -3782,9 +3812,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           // surface selection for other masks, including requests without a mask.
           const bool cursor_only = active_mask == kCursorLayer;
           if (ios16) {
-            static int told = 0;
-            if (told < 4) {
+            static int told = 0, told_layer = 0;
+            const bool layered = ids[1] || ids[2] || ids[3] || ids[4];
+            if (told < 2 || (layered && told_layer < 3)) {
               ++told;
+              if (layered) ++told_layer;
               iosurface::Props sp{};
               void* sb = nullptr;
               bool have = ids[1] && iosurface::hold(ids[1], &sp, &sb);
