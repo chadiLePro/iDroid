@@ -698,6 +698,17 @@ var ios16CodePatches = []codePatch{
 	// Any state it reports counts as activated, and brickedDevice answers NO.
 	{addr: 0x1C98CB0C4, expect: []uint32{0x36000280}, words: []uint32{0xD503201F}},
 	{addr: 0x1C98CB190, expect: []uint32{0x1A9F07E0}, words: []uint32{0x52800000}},
+	// FrontBoardServices' app trust: every app is Trusted (FBSApplicationTrustState 8). The
+	// apps' signature versions are not what iOS 16 expects here ("Signature Version
+	// Unsupported": SpringBoard's "Needs to Be Updated" alert and no launch).
+	// -[FBSApplicationTrustFacade trustStateForApplication:]
+	{addr: 0x19D110890, expect: []uint32{0xD503237F, 0xD10343FF}, words: []uint32{0xD2800100, 0xD65F03C0}},
+	// -[FBSLegacySignatureValidationService trustStateForApplication:]
+	{addr: 0x19D10DFE4, expect: []uint32{0xD503237F, 0xD102C3FF}, words: []uint32{0xD2800100, 0xD65F03C0}},
+	// -[FBSSignatureValidationService trustStateForApplication:]
+	{addr: 0x19D0D011C, expect: []uint32{0xD503237F, 0xD10103FF}, words: []uint32{0xD2800100, 0xD65F03C0}},
+	// -[FBSApplicationInfo(Trust) unauthoritativeTrustState]
+	{addr: 0x19D0C79D0, expect: []uint32{0xD503237F, 0xA9BE4FF4}, words: []uint32{0xD2800100, 0xD65F03C0}},
 }
 
 // The patches of the caches that have their own, by the UUID in the main file's header;
@@ -1240,8 +1251,8 @@ func patchCache(dir string) error {
 // (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
-	watchCachePatchVersion = "2\n"                        // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-10-ios16-activated\n" // 10: iOS 16 SpringBoard activation; 9: iOS 16 mediaserverd shader preload; 8: iOS 16 software compositor; 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search
+	watchCachePatchVersion = "2\n"                    // 1: the empty face gallery; 2: appsRestoreFile
+	phoneCachePatchVersion = "phone-11-ios16-trust\n" // 11: iOS 16 app trust; 10: iOS 16 SpringBoard activation; 9: iOS 16 mediaserverd shader preload; 8: iOS 16 software compositor; 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search
 )
 
 func refreshCachePatches(root string) error {
