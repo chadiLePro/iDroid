@@ -2915,6 +2915,86 @@ int32_t submit_button(ButtonReport report) {
   return 0;
 }
 
+// iOS 16's vsync notifications. Its CoreAnimation server draws a frame per vsync, told of each
+// by IOMobileFramebuffer (EnableVSyncNotifications: the notification port of type 5, then
+// selector 72 with {callback, refcon, 5, 0}). The driver answers with IOKit's async completion
+// (OSNotificationHeader64 + IOAsyncCompletionContent) whose six 32-bit arguments are the
+// vsync's time, that time again (egest_timestamp's clock is mach time here) and the frame
+// interval, read by IOMobileFramebufferVsyncNotifyFunc as three 64-bit values. 27.2.1 has no
+// such notifications. One is unread at most: a slow reader sees the latest vsync, not a queue.
+constexpr uint32_t kIomfbVsyncType = 5;
+struct Ios16Vsync {
+  std::mutex lock;
+  uint32_t port = 0;  // the client's receive right, by name
+  uint64_t func = 0, refcon = 0;
+  pid_t sender = 0;
+};
+Ios16Vsync g_vsync16;
+
+void* send_vsyncs(void*) {
+  const uint64_t interval = commpage::frequency() / 60;
+  uint64_t told = 0;
+  for (;;) {
+    usleep(16667);
+    uint32_t port;
+    uint64_t func, refcon;
+    {
+      std::lock_guard<std::mutex> hold(g_vsync16.lock);
+      port = g_vsync16.port;
+      func = g_vsync16.func;
+      refcon = g_vsync16.refcon;
+    }
+    if (!port || !func || ipc::peek(port, nullptr)) continue;
+    struct __attribute__((packed)) {
+      uint32_t bits, size, remote, local, voucher, id;
+      uint32_t content_size, type;
+      uint64_t refs[8];
+      int32_t result;
+      uint64_t args[6];
+    } m{};
+    m.bits = 20;  // MAKE_SEND
+    m.size = sizeof m;
+    m.remote = port;
+    m.id = 53;  // kOSNotificationMessageID
+    m.content_size = sizeof m.result + sizeof m.args;
+    m.type = 150;  // kIOAsyncCompletionNotificationType
+    m.refs[0] = port;
+    m.refs[1] = func;  // kIOAsyncCalloutFuncIndex
+    m.refs[2] = refcon;  // kIOAsyncCalloutRefconIndex
+    const uint64_t now = commpage::absolute_time();
+    m.args[0] = m.args[2] = now & 0xFFFFFFFFu;
+    m.args[1] = m.args[3] = now >> 32;
+    m.args[4] = interval & 0xFFFFFFFFu;
+    m.args[5] = interval >> 32;
+    const uint64_t r = ipc::kernel_send(port, 20, reinterpret_cast<const uint8_t*>(&m), sizeof m);
+    if (told < 3 || r) {
+      if (told < 3 || !said_before(0x1A6F5000ull)) logf("iokit: iOS 16 vsync to port %#x: %#llx", port, (unsigned long long)r);
+      ++told;
+    }
+  }
+}
+
+void ios16_vsync_port(uint32_t type, uint32_t port) {
+  if (type != kIomfbVsyncType) return;
+  std::lock_guard<std::mutex> hold(g_vsync16.lock);
+  g_vsync16.port = port;
+}
+
+void ios16_vsync_enable(const std::vector<uint64_t>& scalars) {
+  if (scalars.size() < 3 || scalars[2] != kIomfbVsyncType) return;
+  std::lock_guard<std::mutex> hold(g_vsync16.lock);
+  g_vsync16.func = scalars[0];
+  g_vsync16.refcon = scalars[1];
+  logf("iokit: iOS 16 vsync notifications %s (port %#x)", scalars[0] ? "on" : "off", g_vsync16.port);
+  if (scalars[0] && g_vsync16.sender != getpid()) {
+    pthread_t t;
+    if (create_host_thread(&t, nullptr, send_vsyncs, nullptr) == 0) {
+      pthread_detach(t);
+      g_vsync16.sender = getpid();
+    }
+  }
+}
+
 void* deliver_buttons(void*) {
   for (;;) {
     ButtonReport report;
@@ -3442,6 +3522,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         std::lock_guard<std::mutex> hold(g_hid_lock);
         hid_service(conn->node)->notify_port = rq.nports ? rq.ports[0] : 0;
       }
+      if (conn && g_nodes[conn->node].cls == "IOMobileFramebufferShim" && identity::os_major() < 17 &&
+          !identity::mac()) {
+        if (rq.data_size >= 4) ios16_vsync_port(rd.u32(), rq.nports ? rq.ports[0] : 0);
+      }
       return true;
     case 2828: case 2821: case 2816: case 2832: case 2890: case 2851:
       // set_properties, connect_set_properties,
@@ -3745,10 +3829,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             out.ret = r ? r : kIOReturnNoMemory;
             return true;
           }
-          if (!said_before(0x1A6F0003ull))
+          if (!said_before(0x1A6F1003ull))
             logf("iokit: iOS 16 GetLayerDefaultSurface -> surface %u (%llux%llu)", sid,
                  (unsigned long long)sp.width, (unsigned long long)sp.height);
           oscal[0] = port_out[0];
+        } else if (selector == 72 && identity::os_major() < 17 && !identity::mac()) {
+          ios16_vsync_enable(scalars);  // EnableNotifications(callback, refcon, type, 0)
         } else if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
           oscal[0] = kPanelWidth;
           oscal[1] = kPanelHeight;
