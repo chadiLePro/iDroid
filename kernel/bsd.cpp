@@ -1541,7 +1541,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       long r = pipe_write(fd, [&] { return write(fd, buf, len); },
                           [len](size_t written) { return written < len; });
-      if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2)) {
+      if (!guarded && fd == 2 && proc::g_stderr_to_log && r >= 0 &&
+          (memmem(buf, len, "xception", 8) || memmem(buf, len, "call stack", 10))) {
+        logf("[pid %d stderr] %.*s", proc::self_pid(), static_cast<int>(len > 4000 ? 4000 : len),
+             static_cast<char*>(buf));
+      } else if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2)) {
         // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
         logf("[pid %d fd %d] %.*s", proc::self_pid(), fd,
              static_cast<int>(len > 900 ? 900 : len), static_cast<char*>(buf));

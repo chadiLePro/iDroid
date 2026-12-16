@@ -60,6 +60,7 @@ void ios16_watch(const char* base, const char* path) {
   logf("ikernel: iOS 16 exec pid %d %s", proc::self_pid(), path);
   if (strcmp(base, "backboardd") != 0 && strcmp(base, "SpringBoard") != 0) return;
   g_log_mask |= static_cast<uint32_t>(Log::kMissing);
+  proc::g_stderr_to_log = true;
   pthread_t t;
   if (create_host_thread(&t, nullptr, ios16_dump_later, nullptr) == 0) pthread_detach(t);
 }
@@ -71,6 +72,7 @@ namespace idroid::proc {
 const char* g_guest_env[16];
 bool g_guest_env_all[16];
 int g_nguest_env = 0;
+bool g_stderr_to_log = false;
 const char* g_panel_env = nullptr;
 namespace {
 
@@ -261,7 +263,7 @@ bool only_matches(const char* gpath) {
   return false;
 }
 
-// The strings added to a program's environment, into `out` (room for 18): the --system-env
+// The strings added to a program's environment, into `out` (room for 19): the --system-env
 // ones, the --guest-env ones unless --only names other programs (some daemons do not survive
 // a changed environment), and the panel's, which every program gets. Returns how many.
 int guest_env(const char* gpath, const char** out) {
@@ -279,6 +281,11 @@ int guest_env(const char* gpath, const char** out) {
     if (!replaced) out[n++] = g_guest_env[i];
   }
   if (g_panel_env) out[n++] = g_panel_env;
+  // iOS 16 bring-up: the window server's uncaught exceptions, with their
+  // first throw call stack, on stderr (CFLog), which comes to this log (B_write).
+  if (identity::os_major() < 17 && !identity::mac() &&
+      std::string_view(gpath).ends_with("/backboardd"))
+    out[n++] = "CFLOG_FORCE_STDERR=1";
   // The Maps widget can request a snapshot before loading Metal. Load its MapKit
   // adapter at exec, only where installed and without replacing a developer's override.
   if (identity::phone() &&
@@ -1014,7 +1021,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     }
   }
   const char* spawn_path = spawn_has_chdir ? gpath : canonical;
-  const char* added[18];
+  const char* added[19];
   const int nadded = guest_env(spawn_path, added);
   char** envp = copy_strings(a[4], added, nadded);
   if (!spawn_container[0] && envp) {
@@ -1346,7 +1353,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   if (int e = path::resolve(gpath, true, hpath, canonical)) return trap::Sys::fail(e);
   if (access(hpath, X_OK) != 0) return trap::Sys::fail(d::err(errno));
   char** argv = copy_strings(a[1]);
-  const char* added[18];
+  const char* added[19];
   const int nadded = guest_env(canonical, added);
   char** envp = copy_strings(a[2], added, nadded);
   // Other threads of the old image end with it (exec keeps only the calling thread).
