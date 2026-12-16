@@ -51,6 +51,7 @@ final class GuestFiles {
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
         daemonJobs(c, root);
         shallowFramebuffer(root);
+        if (device == Device.PHONE && device.version.startsWith("16.")) reduceTransparency(root);
         timeZone(root, device);
         registry(c, root);
         if (enableCamera) camera(c, root);
@@ -182,6 +183,36 @@ final class GuestFiles {
             if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
         } catch (IOException e) {
             Log.w(TAG, "cannot set the framebuffer's depth", e);
+        }
+    }
+
+    /**
+     * iOS 16 on this phone's GPU: Reduce Transparency, a managed preference of the user, so
+     * SpringBoard draws its materials (Control Centre, Notification Centre, folders, the dock)
+     * opaque instead of with the live Gaussian backdrop blur. That blur makes Core Animation in
+     * backboardd accumulate far more vertex geometry than reims-vgpu's vertex-argument pool
+     * holds; the overflow writes into the read-only shared buffer that follows it and backboardd
+     * faults (seen when the Control Centre brightness slider's backdrop is drawn).
+     * EnhancedBackgroundContrastEnabled is UIAccessibility's backing key for Reduce Transparency.
+     * A file there with the key is left as it is.
+     */
+    private static void reduceTransparency(File root) {
+        File f = new File(root, "private/var/Managed Preferences/mobile/com.apple.Accessibility.plist");
+        String key = "EnhancedBackgroundContrastEnabled";
+        try {
+            if (f.exists() && new String(readAll(f), java.nio.charset.StandardCharsets.ISO_8859_1).contains(key)) return;
+            if (!f.getParentFile().isDirectory() && !f.getParentFile().mkdirs()) throw new IOException("no " + f.getParent());
+            String plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                    + "<plist version=\"1.0\">\n<dict>\n\t<key>" + key + "</key>\n\t<true/>\n</dict>\n</plist>\n";
+            File fresh = new File(f.getPath() + ".new");
+            try (OutputStream out = new FileOutputStream(fresh)) {
+                out.write(plist.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            fresh.setReadable(true, false);
+            if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
+        } catch (IOException e) {
+            Log.w(TAG, "cannot set Reduce Transparency", e);
         }
     }
 

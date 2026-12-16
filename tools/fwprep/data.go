@@ -112,6 +112,19 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 	if err := writePlist(filepath.Join(managed, ".GlobalPreferences.plist"), map[string]any{"CAEnableDeepFramebuffer": false}); err != nil {
 		return err
 	}
+	// iOS 16 on this GPU: Reduce Transparency, so SpringBoard's materials (Control Centre,
+	// Notification Centre, folders, the dock) are drawn opaque instead of with the live
+	// Gaussian backdrop blur. The blur path makes CA::OGL in backboardd accumulate far more
+	// vertex geometry than reims-vgpu's vertex-argument pool holds, and the overflow writes
+	// into the read-only shared buffer that follows it: backboardd then faults (e.g. when the
+	// Control Centre brightness slider's backdrop is drawn). EnhancedBackgroundContrastEnabled
+	// is UIAccessibility's backing key for Reduce Transparency (libAccessibility).
+	if rootOSMajor(root) == 16 {
+		if err := writePlist(filepath.Join(managed, "com.apple.Accessibility.plist"),
+			map[string]any{"EnhancedBackgroundContrastEnabled": true}); err != nil {
+			return err
+		}
+	}
 	if err := stageSystemApps(root); err != nil {
 		return err
 	}

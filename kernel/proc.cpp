@@ -61,7 +61,9 @@ void ios16_watch(const char* base, const char* path) {
   // The store's daemon and app: their address space changes, for a heap that something
   // else writes, and what they ask for that is missing.
   if (!strcmp(base, "itunesstored") || !strcmp(base, "AppStore") || !strcmp(base, "appstored") ||
-      !strcmp(base, "amsaccountsd") || !strcmp(base, "trustd")) {
+      !strcmp(base, "amsaccountsd") || !strcmp(base, "trustd") || !strcmp(base, "MobileSafari") ||
+      !strcmp(base, "com.apple.WebKit.WebContent") || !strcmp(base, "com.apple.WebKit.Networking") ||
+      !strcmp(base, "SafariViewService")) {
     g_log_mask |= static_cast<uint32_t>(Log::kMissing) | static_cast<uint32_t>(Log::kVm);
     proc::g_stderr_to_log = true;
     proc::g_stderr_errors = true;
@@ -273,7 +275,7 @@ bool only_matches(const char* gpath) {
   return false;
 }
 
-// The strings added to a program's environment, into `out` (room for 19): the --system-env
+// The strings added to a program's environment, into `out` (room for 21): the --system-env
 // ones, the --guest-env ones unless --only names other programs (some daemons do not survive
 // a changed environment), and the panel's, which every program gets. Returns how many.
 int guest_env(const char* gpath, const char** out) {
@@ -297,7 +299,10 @@ int guest_env(const char* gpath, const char** out) {
       (std::string_view(gpath).ends_with("/backboardd") || std::string_view(gpath).ends_with("/itunesstored") ||
        std::string_view(gpath).ends_with("/AppStore") ||
        std::string_view(gpath).ends_with("/appstored") || std::string_view(gpath).ends_with("/amsaccountsd") ||
-       std::string_view(gpath).ends_with("/trustd")))
+       std::string_view(gpath).ends_with("/trustd") || std::string_view(gpath).ends_with("/MobileSafari") ||
+       std::string_view(gpath).ends_with("/com.apple.WebKit.WebContent") ||
+       std::string_view(gpath).ends_with("/com.apple.WebKit.Networking") ||
+       std::string_view(gpath).ends_with("/SafariViewService")))
   {
     out[n++] = "CFLOG_FORCE_STDERR=1";
     // os_log's messages to stderr as well, as under a debugger.
@@ -1038,7 +1043,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     }
   }
   const char* spawn_path = spawn_has_chdir ? gpath : canonical;
-  const char* added[19];
+  const char* added[21];
   const int nadded = guest_env(spawn_path, added);
   char** envp = copy_strings(a[4], added, nadded);
   if (!spawn_container[0] && envp) {
@@ -1370,7 +1375,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   if (int e = path::resolve(gpath, true, hpath, canonical)) return trap::Sys::fail(e);
   if (access(hpath, X_OK) != 0) return trap::Sys::fail(d::err(errno));
   char** argv = copy_strings(a[1]);
-  const char* added[19];
+  const char* added[21];
   const int nadded = guest_env(canonical, added);
   char** envp = copy_strings(a[2], added, nadded);
   // Other threads of the old image end with it (exec keeps only the calling thread).
