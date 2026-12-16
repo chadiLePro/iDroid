@@ -721,6 +721,9 @@ var ios16CodePatches = []codePatch{
 	// refuses (inplace_copy_lph, raster order groups) whatever the context's features, and
 	// a refused pipeline aborts backboardd. Pipelines are made as they are first drawn.
 	{addr: 0x18876D118, expect: []uint32{0xD503237F, 0x6DB923E9}, words: []uint32{0xD65F03C0}},
+	// -[SBApplicationInfo supports64Bit]: YES. SpringBoard took every app for a 32-bit one
+	// ("Needs to Be Updated", SBApplication32BitDeprecationAlertItem) and did not launch it.
+	{addr: 0x1C97176EC, expect: []uint32{0xF00915E8, 0xB981D508}, words: []uint32{0x52800020, 0xD65F03C0}},
 }
 
 // The patches of the caches that have their own, by the UUID in the main file's header;
@@ -1263,8 +1266,8 @@ func patchCache(dir string) error {
 // (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
-	watchCachePatchVersion = "2\n"                     // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-14-ios16-warmup\n" // 14: iOS 16 no shader warmup; 13: iOS 16 no in-place copy; 12: iOS 16 no raster order groups; 11: iOS 16 app trust; 10: iOS 16 SpringBoard activation; 9: iOS 16 mediaserverd shader preload; 8: iOS 16 software compositor; 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search
+	watchCachePatchVersion = "2\n"                    // 1: the empty face gallery; 2: appsRestoreFile
+	phoneCachePatchVersion = "phone-15-ios16-64bit\n" // 15: iOS 16 apps are 64-bit; 14: iOS 16 no shader warmup; 13: iOS 16 no in-place copy; 12: iOS 16 no raster order groups; 11: iOS 16 app trust; 10: iOS 16 SpringBoard activation; 9: iOS 16 mediaserverd shader preload; 8: iOS 16 software compositor; 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search
 )
 
 func refreshCachePatches(root string) error {
