@@ -141,7 +141,17 @@ final class Gpu {
      * GPU out on purpose.
      */
     static boolean cpuAllowed(Context c, File home) {
-        return cpuChosen(c) || new File(home, "no-gpu").exists();
+        return cpuChosen(c) || new File(home, "no-gpu").exists() || cpuOnlySystem(c);
+    }
+
+    /**
+     * The phone's iOS 16: the Metal bundle and the GPU's compatibility stubs are built for
+     * iOS 27, and fwprep turns its window server to the CPU renderer (ios16CodePatches), which
+     * ikernel does not undo there. Its frames come only on the CPU's path, so it boots so.
+     */
+    static boolean cpuOnlySystem(Context c) {
+        Device d = Device.current(c);
+        return d == Device.PHONE && d.version.startsWith("16.");
     }
 
     /**
@@ -152,7 +162,7 @@ final class Gpu {
         if (!supportsHost()) return Collections.emptyList();
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
-        if (!host.exists() || new File(home, "no-gpu").exists()) return Collections.emptyList();
+        if (!host.exists() || new File(home, "no-gpu").exists() || cpuOnlySystem(c)) return Collections.emptyList();
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
