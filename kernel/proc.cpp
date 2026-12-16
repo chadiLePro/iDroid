@@ -60,9 +60,11 @@ void ios16_watch(const char* base, const char* path) {
   logf("ikernel: iOS 16 exec pid %d %s", proc::self_pid(), path);
   // The store's daemon and app: their address space changes, for a heap that something
   // else writes, and what they ask for that is missing.
-  if (!strcmp(base, "itunesstored") || !strcmp(base, "AppStore")) {
+  if (!strcmp(base, "itunesstored") || !strcmp(base, "AppStore") || !strcmp(base, "appstored") ||
+      !strcmp(base, "amsaccountsd") || !strcmp(base, "trustd")) {
     g_log_mask |= static_cast<uint32_t>(Log::kMissing) | static_cast<uint32_t>(Log::kVm);
     proc::g_stderr_to_log = true;
+    proc::g_stderr_errors = true;
     return;
   }
   if (strcmp(base, "backboardd") != 0 && strcmp(base, "SpringBoard") != 0) return;
@@ -80,6 +82,7 @@ const char* g_guest_env[16];
 bool g_guest_env_all[16];
 int g_nguest_env = 0;
 bool g_stderr_to_log = false;
+bool g_stderr_errors = false;
 const char* g_panel_env = nullptr;
 namespace {
 
@@ -292,8 +295,14 @@ int guest_env(const char* gpath, const char** out) {
   // first throw call stack, on stderr (CFLog), which comes to this log (B_write).
   if (identity::os_major() < 17 && !identity::mac() &&
       (std::string_view(gpath).ends_with("/backboardd") || std::string_view(gpath).ends_with("/itunesstored") ||
-       std::string_view(gpath).ends_with("/AppStore")))
+       std::string_view(gpath).ends_with("/AppStore") ||
+       std::string_view(gpath).ends_with("/appstored") || std::string_view(gpath).ends_with("/amsaccountsd") ||
+       std::string_view(gpath).ends_with("/trustd")))
+  {
     out[n++] = "CFLOG_FORCE_STDERR=1";
+    // os_log's messages to stderr as well, as under a debugger.
+    if (!std::string_view(gpath).ends_with("/backboardd")) out[n++] = "OS_ACTIVITY_DT_MODE=1";
+  }
   // The Maps widget can request a snapshot before loading Metal. Load its MapKit
   // adapter at exec, only where installed and without replacing a developer's override.
   if (identity::phone() &&

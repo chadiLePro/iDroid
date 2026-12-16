@@ -927,6 +927,19 @@ uint32_t* cv_useq(uint64_t cv) {
   return reinterpret_cast<uint32_t*>(cv + (misalign ? 24 : 32));
 }
 
+// What of a guest's stderr comes to the kernel log: an exception, and where the process
+// is a store one, a line that tells of a failure (at most 3000 of them per process).
+bool stderr_worth_logging(const void* buf, size_t len) {
+  if (memmem(buf, len, "xception", 8) || memmem(buf, len, "call stack", 10)) return true;
+  if (!proc::g_stderr_errors) return false;
+  static std::atomic<int> lines{0};
+  static constexpr const char* kWords[] = {"rror", "ail", "annot", "nable", "onnect", "denied", "nvalid",
+                                           "bag", "Bag", "storefront", "timed out", "refus", "trust", "certif"};
+  for (const char* w : kWords)
+    if (memmem(buf, len, w, strlen(w))) return lines.fetch_add(1) < 3000;
+  return false;
+}
+
 Sys psynch_mutexdrop(uint64_t m);
 
 Sys psynch_cvwait(const uint64_t* a) {
@@ -1541,8 +1554,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       long r = pipe_write(fd, [&] { return write(fd, buf, len); },
                           [len](size_t written) { return written < len; });
-      if (!guarded && fd == 2 && proc::g_stderr_to_log && r >= 0 &&
-          (memmem(buf, len, "xception", 8) || memmem(buf, len, "call stack", 10))) {
+      if (!guarded && fd == 2 && proc::g_stderr_to_log && r >= 0 && stderr_worth_logging(buf, len)) {
         logf("[pid %d stderr] %.*s", proc::self_pid(), static_cast<int>(len > 4000 ? 4000 : len),
              static_cast<char*>(buf));
       } else if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2)) {
@@ -1613,6 +1625,20 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           t[m] = 0;
           logf("  writev fd %d: %s", fd, t);
         }
+      }
+      if (!guarded && fd == 2 && proc::g_stderr_errors && vm::range_in_guest(args[0], count * sizeof(iovec))) {
+        char t[2048];
+        size_t m = 0;
+        for (int k = 0; k < count && m < sizeof t; ++k) {
+          uint64_t base = reinterpret_cast<uint64_t>(v[k].iov_base);
+          size_t take = std::min(v[k].iov_len, sizeof t - m);
+          if (take && vm::range_in_guest(base, take)) {
+            memcpy(t + m, v[k].iov_base, take);
+            m += take;
+          }
+        }
+        if (stderr_worth_logging(t, m))
+          logf("[pid %d stderr] %.*s", proc::self_pid(), static_cast<int>(m), t);
       }
       if (dgram) return net_dgram_write(fd, v, count);
       auto short_write = [&](size_t written) {

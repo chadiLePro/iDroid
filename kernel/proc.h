@@ -178,6 +178,8 @@ extern bool g_guest_env_all[16];
 extern int g_nguest_env;
 // iOS 16 bring-up: this process's stderr goes to the kernel log too (backboardd, SpringBoard).
 extern bool g_stderr_to_log;
+// iOS 16 bring-up: every line of the guest's stderr that tells of a failure, not only exceptions.
+extern bool g_stderr_errors;
 // --refresh HZ, as the variable Core Animation reads its display's beat from (null: none):
 // added to the environment of every program.
 extern const char* g_panel_env;
