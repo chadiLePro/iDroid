@@ -691,6 +691,13 @@ var ios16CodePatches = []codePatch{
 	// held by a sync FigFlashlightRemoteCreate to it: nothing is ever drawn. The block
 	// returns at once (it only warms caches).
 	{addr: 0x1A3E69490, expect: []uint32{0xD503237F}, words: []uint32{0xD65F03C0}},
+	// SpringBoard's SBLockdownManager takes the device for activated only when
+	// mobileactivationd says Activated or FactoryActivated; iOS 16's does not "hactivate"
+	// the demoted fuse state that 27.2.1's does (registry.go), so brickedDevice was YES and
+	// SpringBoard stayed in Setup mode (its cursive "hello"), past the Apple logo never.
+	// Any state it reports counts as activated, and brickedDevice answers NO.
+	{addr: 0x1C98CB0C4, expect: []uint32{0x36000280}, words: []uint32{0xD503201F}},
+	{addr: 0x1C98CB190, expect: []uint32{0x1A9F07E0}, words: []uint32{0x52800000}},
 }
 
 // The patches of the caches that have their own, by the UUID in the main file's header;
@@ -1233,8 +1240,8 @@ func patchCache(dir string) error {
 // (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
-	watchCachePatchVersion = "2\n"                   // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-9-ios16-media\n" // 9: iOS 16 mediaserverd shader preload; 8: iOS 16 software compositor; 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search
+	watchCachePatchVersion = "2\n"                        // 1: the empty face gallery; 2: appsRestoreFile
+	phoneCachePatchVersion = "phone-10-ios16-activated\n" // 10: iOS 16 SpringBoard activation; 9: iOS 16 mediaserverd shader preload; 8: iOS 16 software compositor; 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search
 )
 
 func refreshCachePatches(root string) error {
