@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v22\n"
+const launchdPruneVersion = "p1-2-v22-ios16a\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -474,6 +474,11 @@ func pruneLaunchdCache(root string) error {
 
 	watch := isWatch(root)
 	pruneLaunchdDocFor(doc, watch)
+	if v := rootOSMajor(root); v > 0 && v < 17 && !watch {
+		if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
+			removeLabels(lds, ios16DisabledLabels)
+		}
+	}
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this. (They are built for the phone's system.)
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
@@ -515,6 +520,29 @@ var watchDisabledLabels = []string{
 	"com.apple.homed",
 	"com.apple.healthlited",
 	"com.apple.locationd",
+}
+
+// Disabled on iOS 16 only, where they crash at every start: identityservicesd asserts on
+// an IDSGroupAgent with no interface name, WirelessRadioManagerd throws for want of the
+// AppleBaseband driver.
+var ios16DisabledLabels = []string{
+	"com.apple.identityservicesd",
+	"com.apple.WirelessRadioManager",
+}
+
+// removeLabels deletes the jobs whose Label is one of labels.
+func removeLabels(lds map[string]any, labels []string) {
+	drop := map[string]bool{}
+	for _, l := range labels {
+		drop[l] = true
+	}
+	for key, rawJob := range lds {
+		if job, ok := rawJob.(map[string]any); ok {
+			if label, _ := job["Label"].(string); drop[label] {
+				delete(lds, key)
+			}
+		}
+	}
 }
 
 // productName returns SystemVersion.plist's ProductName for root, or "" if unavailable.
