@@ -52,11 +52,6 @@ final class GuestFiles {
         daemonJobs(c, root);
         shallowFramebuffer(root);
         if (device == Device.PHONE && device.version.startsWith("16.")) reduceMotion(root);
-        if (device == Device.PHONE) {
-            boolean island = c.getSharedPreferences("panel", Context.MODE_PRIVATE)
-                    .getBoolean(DynamicIsland.ENABLED, false);
-            Log.i(TAG, "Dynamic Island: " + DynamicIsland.apply(root, island));
-        }
         timeZone(root, device);
         registry(c, root);
         if (enableCamera) camera(c, root);
