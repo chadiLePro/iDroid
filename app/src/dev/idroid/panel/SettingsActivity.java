@@ -371,6 +371,16 @@ public final class SettingsActivity extends Activity {
                         button.post(this::render);
                     });
         }
+        if (current == Device.PHONE && current.version.startsWith("16.")) {
+            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+            boolean island = prefs.getBoolean("dynamic_island", false);
+            ui.switchRow(g, getString(R.string.settings_island),
+                    getString(island ? R.string.settings_island_on : R.string.settings_island_off), island,
+                    (button, checked) -> {
+                        prefs.edit().putBoolean("dynamic_island", checked).apply();
+                        button.post(this::render);
+                    });
+        }
         if (current == Device.PAD) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             boolean on = prefs.getBoolean(PanelView.PAD_ZOOM, true);

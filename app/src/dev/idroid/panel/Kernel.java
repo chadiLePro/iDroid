@@ -146,19 +146,24 @@ final class Kernel {
         if (device == Device.PHONE) {
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int quality = prefs.getInt(PhoneDisplay.SCALE, 3);
+            // The Dynamic Island is a 14 Pro-class display: render at the 14 Pro's 1179 x 2556 so
+            // iOS computes ArtworkDeviceSubType = 2556 and draws the island itself.
+            boolean island = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean("dynamic_island", false);
             try {
-                display = Device.phoneDisplay(c, prefs.getInt(PhoneDisplay.WIDTH, 390), quality).effective(extra);
+                PhoneDisplay base = island ? PhoneDisplay.island()
+                        : Device.phoneDisplay(c, prefs.getInt(PhoneDisplay.WIDTH, 390), quality);
+                display = base.effective(extra);
             } catch (IllegalArgumentException e) {
                 return launchFailed(c, boot, "Invalid phone display option", e);
             }
-            // Use the resolved scale, including Battery Saver and command-line overrides.
-            // A pre-upgrade installation may have an untracked cache at either scale.
-            int scale = display == null ? 3 : display.scale;
-            int previous = prefs.getInt("boot-scale", 0);
-            if (previous != scale) {
-                if (PhoneDisplay.refreshScale(new File(home, "root"), previous, scale))
-                    prefs.edit().putInt("boot-scale", scale).commit();
-                else Log.w(TAG, "could not refresh MobileGestalt scale");
+            // Drop MobileGestalt's generated cache whenever the display changes, so the scale and
+            // the screen's pixel height (ArtworkDeviceSubType) are recomputed for this panel. A
+            // pre-upgrade installation may have an untracked cache at a different size.
+            String spec = display == null ? "default" : display.spec();
+            if (!spec.equals(prefs.getString("boot-spec", ""))) {
+                if (PhoneDisplay.dropGestaltCache(new File(home, "root")))
+                    prefs.edit().putString("boot-spec", spec).commit();
+                else Log.w(TAG, "could not refresh MobileGestalt cache");
             }
             if (display != null && !extra.contains("--phone-display")) {
                 cmd.add("--phone-display");
