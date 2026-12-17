@@ -41,7 +41,13 @@ APKSIGNER="$(tool "$BT/apksigner")"
 command -v zip >/dev/null || { echo "build-apk.sh: no zip: it packs the APK (install zip, or zip.exe on Windows)"; exit 1; }
 rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
 "$BT/aapt2" compile --dir app/res -o "$O/res.zip"
+# This branch ships this build as its own app, "iDroid 27", so it installs alongside the
+# stock iDroid. --rename-manifest-package gives the APK the dev.idroid.panel27 applicationId while
+# keeping the R class and component classes in dev.idroid.panel (the manifest's declared package),
+# so no source moves. The FileProvider authorities and the settings taskAffinity were made unique
+# in the manifest (…panel27.*) so both apps can be installed at once.
 "$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
+  --rename-manifest-package dev.idroid.panel27 \
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
 javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
 # d8 reads a file of its own arguments, which keeps the command line short: where the SDK's
