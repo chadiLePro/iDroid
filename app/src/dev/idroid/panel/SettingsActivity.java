@@ -371,6 +371,16 @@ public final class SettingsActivity extends Activity {
                         button.post(this::render);
                     });
         }
+        if (current == Device.PHONE) {
+            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+            boolean glass = prefs.getBoolean("smoother_glass", false);
+            ui.switchRow(g, getString(R.string.settings_glass),
+                    getString(glass ? R.string.settings_glass_on : R.string.settings_glass_off), glass,
+                    (button, checked) -> {
+                        prefs.edit().putBoolean("smoother_glass", checked).apply();
+                        button.post(this::render);
+                    });
+        }
         if (current == Device.PAD) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             boolean on = prefs.getBoolean(PanelView.PAD_ZOOM, true);
