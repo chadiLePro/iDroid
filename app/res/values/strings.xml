@@ -228,6 +228,9 @@
     <string name="settings_island">Dynamic Island</string>
     <string name="settings_island_on">The panel runs at the iPhone 14 Pro\'s size so iOS shows its real Dynamic Island. Takes effect after a reboot of iOS.</string>
     <string name="settings_island_off">The panel runs at its normal size, with the plain notch. Takes effect after a reboot of iOS.</string>
+    <string name="settings_glass">Smoother glass</string>
+    <string name="settings_glass_on">iOS blurs the translucent \u201CLiquid Glass\u201D surfaces at half resolution, so they cost far less and the frame rate holds up. Other content keeps its full rate. Takes effect after a reboot of iOS.</string>
+    <string name="settings_glass_off">iOS blurs the glass surfaces at full resolution, which can drop the frame rate. Takes effect after a reboot of iOS.</string>
     <string name="settings_watch_charger">Watch on its charger</string>
     <string name="settings_watch_charger_on">Charges with this phone, and shows Nightstand mode when left alone</string>
     <string name="settings_watch_charger_off">On the wrist, running on its battery</string>

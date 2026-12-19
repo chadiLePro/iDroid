@@ -588,6 +588,12 @@ final class Gpu {
                 "--system-env", "CA_DISABLE_BACKDROP_COMPUTE=1",
                 "--system-env", "CA_DISABLE_COMPUTE_COPY_BASE_MIP=1",
                 "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
+        // "Smoother glass": Core Animation renders the backdrop that translucent "Liquid Glass"
+        // surfaces blur at half resolution, so each variable-blur render pass does about a quarter
+        // of the work. The blur hides the lower resolution, and nothing else on screen is touched,
+        // so opaque content keeps its full rate. Opt-in; takes effect on the next reboot of iOS.
+        if (c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean("smoother_glass", false))
+            Collections.addAll(o, "--system-env", "CA_BACKDROP_SCALE=0.5");
         // iOS draws as often as this screen refreshes, up to the rate the system allows.
         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
         // at 120 Hz): asking for it makes SurfaceFlinger repeat and drop frames unevenly.
