@@ -7,9 +7,15 @@
         android:icon="@drawable/ic_shortcut_settings"
         android:shortcutShortLabel="@string/settings_title"
         android:shortcutLongLabel="@string/settings_title">
+        <!-- targetPackage must be the installed applicationId. The rename step in
+             scripts/build-apk.sh (aapt2 rename-manifest-package) makes this build
+             dev.idroid.panel27 but does NOT rewrite resource XML, so the long-press Settings
+             shortcut has to name it here explicitly, or it points at the stock app and silently
+             fails to open. targetClass stays the real class, in its original dev.idroid.panel
+             package. -->
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="dev.idroid.panel"
+            android:targetPackage="dev.idroid.panel27"
             android:targetClass="dev.idroid.panel.SettingsActivity" />
     </shortcut>
 </shortcuts>
