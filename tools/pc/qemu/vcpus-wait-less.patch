@@ -1,0 +1,444 @@
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 702e7cf..4c9997b 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -558,7 +558,17 @@ void cpu_exec_step_atomic(CPUState *cpu)
+         start_exclusive();
+         g_assert(cpu == current_cpu);
+         g_assert(!cpu->running);
+-        cpu->running = true;
++        qatomic_set(&cpu->running, true);
++        /*
++         * The one insn below does not look at exit_request: with a flush to
++         * run first (async_flush_on_cpu()), leave, and come here again.
++         */
++        smp_mb();
++        if (qatomic_read(&cpu->flushes_pending)) {
++            qatomic_store_release(&cpu->running, false);
++            end_exclusive();
++            return;
++        }
+ 
+         TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
+         s.cflags = curr_cflags(cpu);
+@@ -598,7 +608,7 @@ void cpu_exec_step_atomic(CPUState *cpu)
+      * the execution.
+      */
+     g_assert(cpu_in_exclusive_context(cpu));
+-    cpu->running = false;
++    qatomic_store_release(&cpu->running, false);
+     end_exclusive();
+ }
+ 
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 875af33..8898c0e 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -385,7 +385,7 @@ static void flush_all_helper(CPUState *src, run_on_cpu_func fn,
+ 
+     CPU_FOREACH(cpu) {
+         if (cpu != src) {
+-            async_run_on_cpu(cpu, fn, d);
++            async_flush_on_cpu(cpu, fn, d);
+         }
+     }
+ }
+@@ -477,7 +477,7 @@ void tlb_flush_asid(CPUState *cpu, MMUIdxMap idxmap, int asid, bool synced)
+     d = RUN_ON_CPU_TARGET_PTR((uint64_t)asid << 32 | (uint32_t)idxmap);
+     if (synced) {
+         flush_all_helper(cpu, tlb_flush_asid_async_work, d);
+-        async_safe_run_on_cpu(cpu, tlb_flush_asid_async_work, d);
++        async_flush_sync_on_cpu(cpu, tlb_flush_asid_async_work, d);
+     } else {
+         tlb_flush_asid_async_work(cpu, d);
+     }
+@@ -500,7 +500,7 @@ void tlb_flush_by_mmuidx_all_cpus_synced(CPUState *src_cpu, MMUIdxMap idxmap)
+     const run_on_cpu_func fn = tlb_flush_by_mmuidx_async_work;
+ 
+     flush_all_helper(src_cpu, fn, RUN_ON_CPU_HOST_INT(idxmap));
+-    async_safe_run_on_cpu(src_cpu, fn, RUN_ON_CPU_HOST_INT(idxmap));
++    async_flush_sync_on_cpu(src_cpu, fn, RUN_ON_CPU_HOST_INT(idxmap));
+ }
+ 
+ void tlb_flush_all_cpus_synced(CPUState *src_cpu)
+@@ -921,7 +921,7 @@ void tlb_flush_page_by_mmuidx_all_cpus_synced(CPUState *src_cpu,
+     if (idxmap < TARGET_PAGE_SIZE) {
+         flush_all_helper(src_cpu, tlb_flush_page_by_mmuidx_async_1,
+                          RUN_ON_CPU_TARGET_PTR(addr | idxmap));
+-        async_safe_run_on_cpu(src_cpu, tlb_flush_page_by_mmuidx_async_1,
++        async_flush_sync_on_cpu(src_cpu, tlb_flush_page_by_mmuidx_async_1,
+                               RUN_ON_CPU_TARGET_PTR(addr | idxmap));
+     } else {
+         CPUState *dst_cpu;
+@@ -933,7 +933,7 @@ void tlb_flush_page_by_mmuidx_all_cpus_synced(CPUState *src_cpu,
+                 d = g_new(TLBFlushPageByMMUIdxData, 1);
+                 d->addr = addr;
+                 d->idxmap = idxmap;
+-                async_run_on_cpu(dst_cpu, tlb_flush_page_by_mmuidx_async_2,
++                async_flush_on_cpu(dst_cpu, tlb_flush_page_by_mmuidx_async_2,
+                                  RUN_ON_CPU_HOST_PTR(d));
+             }
+         }
+@@ -941,7 +941,7 @@ void tlb_flush_page_by_mmuidx_all_cpus_synced(CPUState *src_cpu,
+         d = g_new(TLBFlushPageByMMUIdxData, 1);
+         d->addr = addr;
+         d->idxmap = idxmap;
+-        async_safe_run_on_cpu(src_cpu, tlb_flush_page_by_mmuidx_async_2,
++        async_flush_sync_on_cpu(src_cpu, tlb_flush_page_by_mmuidx_async_2,
+                               RUN_ON_CPU_HOST_PTR(d));
+     }
+ }
+@@ -1114,11 +1114,11 @@ void tlb_flush_range_asid(CPUState *cpu, vaddr addr, vaddr len,
+     }
+     CPU_FOREACH(dst) {
+         if (dst != cpu) {
+-            async_run_on_cpu(dst, tlb_flush_range_by_mmuidx_async_1,
++            async_flush_on_cpu(dst, tlb_flush_range_by_mmuidx_async_1,
+                              RUN_ON_CPU_HOST_PTR(g_memdup(&d, sizeof(d))));
+         }
+     }
+-    async_safe_run_on_cpu(cpu, tlb_flush_range_by_mmuidx_async_1,
++    async_flush_sync_on_cpu(cpu, tlb_flush_range_by_mmuidx_async_1,
+                           RUN_ON_CPU_HOST_PTR(g_memdup(&d, sizeof(d))));
+ }
+ 
+@@ -1162,13 +1162,13 @@ void tlb_flush_range_by_mmuidx_all_cpus_synced(CPUState *src_cpu,
+     CPU_FOREACH(dst_cpu) {
+         if (dst_cpu != src_cpu) {
+             p = g_memdup(&d, sizeof(d));
+-            async_run_on_cpu(dst_cpu, tlb_flush_range_by_mmuidx_async_1,
++            async_flush_on_cpu(dst_cpu, tlb_flush_range_by_mmuidx_async_1,
+                              RUN_ON_CPU_HOST_PTR(p));
+         }
+     }
+ 
+     p = g_memdup(&d, sizeof(d));
+-    async_safe_run_on_cpu(src_cpu, tlb_flush_range_by_mmuidx_async_1,
++    async_flush_sync_on_cpu(src_cpu, tlb_flush_range_by_mmuidx_async_1,
+                           RUN_ON_CPU_HOST_PTR(p));
+ }
+ 
+diff --git a/accel/tcg/tcg-accel-ops-mttcg.c b/accel/tcg/tcg-accel-ops-mttcg.c
+index e7edd19..9ed0f7d 100644
+--- a/accel/tcg/tcg-accel-ops-mttcg.c
++++ b/accel/tcg/tcg-accel-ops-mttcg.c
+@@ -93,7 +93,9 @@ static void *mttcg_cpu_thread_fn(void *arg)
+             int excp;
+ 
+             bql_unlock();
+-            excp = tcg_cpu_exec(cpu);
++            do {
++                excp = tcg_cpu_exec(cpu);
++            } while (excp == EXCP_INTERRUPT && process_queued_cpu_flushes(cpu));
+             bql_lock();
+             switch (excp) {
+             case EXCP_DEBUG:
+diff --git a/cpu-common.c b/cpu-common.c
+index adb76b3..1632616 100644
+--- a/cpu-common.c
++++ b/cpu-common.c
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include "qemu/processor.h"
+ #include "qemu/main-loop.h"
+ #include "exec/cpu-common.h"
+ #include "hw/core/cpu.h"
+@@ -127,7 +128,7 @@ struct qemu_work_item {
+     QSIMPLEQ_ENTRY(qemu_work_item) node;
+     run_on_cpu_func func;
+     run_on_cpu_data data;
+-    bool free, exclusive, done;
++    bool free, exclusive, done, flush, sync;
+ };
+ 
+ static void queue_work_on_cpu(CPUState *cpu, struct qemu_work_item *wi)
+@@ -291,6 +292,7 @@ void cpu_exec_start(CPUState *cpu)
+ /* Mark cpu as not executing, and release pending exclusive ops.  */
+ void cpu_exec_end(CPUState *cpu)
+ {
++    qatomic_store_release(&cpu->exec_ends, cpu->exec_ends + 1);
+     qatomic_set(&cpu->running, false);
+ 
+     /* Write cpu->running before reading pending_cpus.  */
+@@ -338,6 +340,106 @@ void async_safe_run_on_cpu(CPUState *cpu, run_on_cpu_func func,
+     queue_work_on_cpu(cpu, wi);
+ }
+ 
++static void queue_flush(CPUState *cpu, run_on_cpu_func func,
++                        run_on_cpu_data data, bool sync)
++{
++    struct qemu_work_item *wi = g_new0(struct qemu_work_item, 1);
++
++    wi->func = func;
++    wi->data = data;
++    wi->free = true;
++    wi->flush = true;
++    wi->sync = sync;
++    qatomic_inc(&cpu->flushes_pending);
++    queue_work_on_cpu(cpu, wi);
++}
++
++void async_flush_on_cpu(CPUState *cpu, run_on_cpu_func func,
++                        run_on_cpu_data data)
++{
++    queue_flush(cpu, func, data, false);
++}
++
++void async_flush_sync_on_cpu(CPUState *cpu, run_on_cpu_func func,
++                             run_on_cpu_data data)
++{
++    queue_flush(cpu, func, data, true);
++}
++
++/*
++ * Every other vCPU was told to leave its guest code as its flush was queued.
++ * One seen outside of it, or that left it since, runs the flush before it is
++ * back: cpu_exec_start() has a barrier between cpu->running and the reading
++ * of exit_request, as here there is one between the queueing and the reading
++ * of cpu->running. Called without the BQL, which a vCPU may need to get out.
++ */
++static void wait_for_flushes(CPUState *self)
++{
++    CPUState *cpu;
++
++    smp_mb();
++    CPU_FOREACH(cpu) {
++        unsigned ends, spins = 0;
++
++        if (cpu == self) {
++            continue;
++        }
++        ends = qatomic_load_acquire(&cpu->exec_ends);
++        while (qatomic_load_acquire(&cpu->running) &&
++               qatomic_load_acquire(&cpu->flushes_pending) &&
++               qatomic_load_acquire(&cpu->exec_ends) == ends) {
++            if (++spins < 2000) {
++                cpu_relax();
++            } else if (spins < 2200) {
++                g_thread_yield();
++            } else {
++                g_usleep(50);
++            }
++        }
++    }
++    smp_mb();
++}
++
++static void run_flush(CPUState *cpu, struct qemu_work_item *wi)
++{
++    wi->func(cpu, wi->data);
++    qatomic_dec(&cpu->flushes_pending);
++    if (wi->sync) {
++        wait_for_flushes(cpu);
++    }
++}
++
++bool process_queued_cpu_flushes(CPUState *cpu)
++{
++    QSIMPLEQ_HEAD(, qemu_work_item) mine = QSIMPLEQ_HEAD_INITIALIZER(mine);
++    struct qemu_work_item *wi;
++
++    qatomic_set_mb(&cpu->exit_request, false);
++    qatomic_set_mb(&cpu->thread_kicked, false);
++    if (qatomic_read(&cpu->stop) || qatomic_read(&cpu->unplug) ||
++        qatomic_read(&cpu->halted)) {
++        return false;
++    }
++    qemu_mutex_lock(&cpu->work_mutex);
++    QSIMPLEQ_FOREACH(wi, &cpu->work_list, node) {
++        if (!wi->flush) {
++            break;
++        }
++    }
++    if (wi || QSIMPLEQ_EMPTY(&cpu->work_list)) {
++        qemu_mutex_unlock(&cpu->work_mutex);
++        return false;
++    }
++    QSIMPLEQ_CONCAT(&mine, &cpu->work_list);
++    qemu_mutex_unlock(&cpu->work_mutex);
++    while ((wi = QSIMPLEQ_FIRST(&mine))) {
++        QSIMPLEQ_REMOVE_HEAD(&mine, node);
++        run_flush(cpu, wi);
++        g_free(wi);
++    }
++    return true;
++}
++
+ void free_queued_cpu_work(CPUState *cpu)
+ {
+     while (!QSIMPLEQ_EMPTY(&cpu->work_list)) {
+@@ -374,6 +476,12 @@ void process_queued_cpu_work(CPUState *cpu)
+             wi->func(cpu, wi->data);
+             end_exclusive();
+             bql_lock();
++        } else if (wi->sync) {
++            bql_unlock();
++            run_flush(cpu, wi);
++            bql_lock();
++        } else if (wi->flush) {
++            run_flush(cpu, wi);
+         } else {
+             wi->func(cpu, wi->data);
+         }
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 2c1369b..953b6ae 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -514,6 +514,8 @@ struct CPUState {
+ #endif
+     int thread_id;
+     bool running, has_waiter;
++    /* async_flush_on_cpu(): what is queued, and the times it left guest code */
++    unsigned flushes_pending, exec_ends;
+     struct QemuCond *halt_cond;
+     bool thread_kicked;
+     bool created;
+@@ -995,6 +997,29 @@ void async_run_on_cpu(CPUState *cpu, run_on_cpu_func func, run_on_cpu_data data)
+  */
+ void async_safe_run_on_cpu(CPUState *cpu, run_on_cpu_func func, run_on_cpu_data data);
+ 
++/**
++ * async_flush_on_cpu:
++ * As async_run_on_cpu(), for a @func that needs no BQL: a vCPU that has
++ * nothing else to do runs it without taking the BQL.
++ */
++void async_flush_on_cpu(CPUState *cpu, run_on_cpu_func func, run_on_cpu_data data);
++
++/**
++ * async_flush_sync_on_cpu:
++ * Schedules @func on @cpu, which goes on only once every other vCPU has run
++ * what async_flush_on_cpu() gave it before, or has left the guest's code,
++ * to which it does not return without running it. Unlike
++ * async_safe_run_on_cpu() no other vCPU waits.
++ */
++void async_flush_sync_on_cpu(CPUState *cpu, run_on_cpu_func func, run_on_cpu_data data);
++
++/**
++ * process_queued_cpu_flushes:
++ * Runs the work queued for @cpu without the BQL, if it is nothing but
++ * flushes. False: the caller has to take the BQL and see to the rest.
++ */
++bool process_queued_cpu_flushes(CPUState *cpu);
++
+ /**
+  * cpu_in_exclusive_context()
+  * @cpu: The vCPU to check
+diff --git a/target/arm/cpregs.h b/target/arm/cpregs.h
+index ce651a4..db3aa6e 100644
+--- a/target/arm/cpregs.h
++++ b/target/arm/cpregs.h
+@@ -154,6 +154,11 @@ enum {
+      * ARM pseudocode function CheckFPMREnabled().
+      */
+     ARM_CP_FPMR                  = 1 << 23,
++    /*
++     * Flag: an ARM_CP_IO register whose reads need no BQL: they only look at
++     * the CPU's own state and at the virtual clock, which has a seqlock.
++     */
++    ARM_CP_IO_READ_NO_BQL        = 1 << 24,
+ };
+ 
+ /*
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index 94e2aaf..d922ec8 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -2334,23 +2334,27 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+     },
+     /* The counter itself */
+     { .name = "CNTPCT", .cp = 15, .crm = 14, .opc1 = 0,
+-      .access = PL0_R, .type = ARM_CP_64BIT | ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_64BIT | ARM_CP_NO_RAW | ARM_CP_IO |
++              ARM_CP_IO_READ_NO_BQL,
+       .accessfn = gt_pct_access,
+       .readfn = gt_cnt_read,
+     },
+     { .name = "CNTPCT_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 1,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO |
++              ARM_CP_IO_READ_NO_BQL,
+       .accessfn = gt_pct_access, .readfn = gt_cnt_read,
+     },
+     { .name = "CNTVCT", .cp = 15, .crm = 14, .opc1 = 1,
+-      .access = PL0_R, .type = ARM_CP_64BIT | ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_64BIT | ARM_CP_NO_RAW | ARM_CP_IO |
++              ARM_CP_IO_READ_NO_BQL,
+       .accessfn = gt_vct_access,
+       .readfn = gt_virt_cnt_read,
+     },
+     { .name = "CNTVCT_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 2,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO |
++              ARM_CP_IO_READ_NO_BQL,
+       .accessfn = gt_vct_access, .readfn = gt_virt_cnt_read,
+     },
+     /* Comparison value, indicating when the timer goes off */
+@@ -2435,23 +2439,27 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+  */
+ static const ARMCPRegInfo gen_timer_ecv_cp_reginfo[] = {
+     { .name = "CNTVCTSS", .cp = 15, .crm = 14, .opc1 = 9,
+-      .access = PL0_R, .type = ARM_CP_64BIT | ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_64BIT | ARM_CP_NO_RAW | ARM_CP_IO |
++              ARM_CP_IO_READ_NO_BQL,
+       .accessfn = gt_vct_access,
+       .readfn = gt_virt_cnt_read,
+     },
+     { .name = "CNTVCTSS_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 6,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO |
++              ARM_CP_IO_READ_NO_BQL,
+       .accessfn = gt_vct_access, .readfn = gt_virt_cnt_read,
+     },
+     { .name = "CNTPCTSS", .cp = 15, .crm = 14, .opc1 = 8,
+-      .access = PL0_R, .type = ARM_CP_64BIT | ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_64BIT | ARM_CP_NO_RAW | ARM_CP_IO |
++              ARM_CP_IO_READ_NO_BQL,
+       .accessfn = gt_pct_access,
+       .readfn = gt_cnt_read,
+     },
+     { .name = "CNTPCTSS_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 5,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO |
++              ARM_CP_IO_READ_NO_BQL,
+       .accessfn = gt_pct_access, .readfn = gt_cnt_read,
+     },
+ };
+@@ -2513,7 +2521,8 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+     },
+     { .name = "CNTVCT_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 2,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO |
++              ARM_CP_IO_READ_NO_BQL,
+       .readfn = gt_virt_cnt_read,
+     },
+ };
+@@ -2525,7 +2534,8 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+ static const ARMCPRegInfo gen_timer_ecv_cp_reginfo[] = {
+     { .name = "CNTVCTSS_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 6,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO |
++              ARM_CP_IO_READ_NO_BQL,
+       .readfn = gt_virt_cnt_read,
+     },
+ };
+diff --git a/target/arm/tcg/op_helper.c b/target/arm/tcg/op_helper.c
+index a268158..b2f88a4 100644
+--- a/target/arm/tcg/op_helper.c
++++ b/target/arm/tcg/op_helper.c
+@@ -1334,7 +1334,7 @@ uint64_t HELPER(get_cp_reg64)(CPUARMState *env, const void *rip)
+     const ARMCPRegInfo *ri = rip;
+     uint64_t res;
+ 
+-    if (ri->type & ARM_CP_IO) {
++    if ((ri->type & (ARM_CP_IO | ARM_CP_IO_READ_NO_BQL)) == ARM_CP_IO) {
+         bql_lock();
+         res = ri->readfn(env, ri);
+         bql_unlock();

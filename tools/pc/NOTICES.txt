@@ -5,3 +5,6 @@ Linux 6.8.0-163-generic (GPL-2.0) and BusyBox 1.36.1 (GPL-2.0), unmodified from 
 No Apple software is included: iOS is downloaded from Apple's servers.
 QEMU 11.2.0 (GPL-2.0), from reims-vgpu's vendor/qemu at the commit gpu/sources.lock names, with the
 changes in tools/pc/qemu; scripts/build-qemu-pc.sh in the source above builds it.
+iDroidPC-GPU.exe also has reims-vgpu (LICENSE and LICENSES/ in its source, at the commit
+gpu/sources.lock names) and SDL 3 (zlib licence, https://libsdl.org) linked into the emulator, with
+the libraries reims-vgpu's Cargo.lock names; the iPhone's side of the GPU is built from this project.
