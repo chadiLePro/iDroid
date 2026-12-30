@@ -420,8 +420,11 @@ def make_handler(bridge: PanelBridge):
                 try:
                     while True:
                         with bridge.cond:
-                            while bridge.frames == last_seq or bridge.jpeg is None:
-                                bridge.cond.wait(timeout=2.0)
+                            # A browser may show a part only once the next one begins, and a
+                            # still screen (the Apple logo) has no next frame: it is sent again.
+                            while bridge.jpeg is None or bridge.frames == last_seq:
+                                if not bridge.cond.wait(timeout=1.0) and bridge.jpeg is not None:
+                                    break
                             jpg = bridge.jpeg
                             last_seq = bridge.frames
                         self.wfile.write(
