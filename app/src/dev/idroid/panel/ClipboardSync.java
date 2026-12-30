@@ -60,14 +60,14 @@ final class ClipboardSync {
         } catch (RuntimeException e) {
             Log.w("iDroid", "Android's clipboard", e);
         }
-        toIos(app, text, made, ++asked, Kernel.generation(), 0);
+        toIos(app, text, made, ++asked, 0);
     }
 
     // iOS's side answers some seconds after its screen is up: asked again until then.
-    private static void toIos(Context app, String clip, long at, int ask, int generation, int tries) {
+    private static void toIos(Context app, String clip, long at, int ask, int tries) {
         WORK.execute(() -> {
-            // A try again is of the newest text alone, and of the iOS it was asked for.
-            if (tries > 0 && (ask != asked || generation != Kernel.generation())) return;
+            // A try again is of the newest text alone. The first is often before iOS has started.
+            if (tries > 0 && ask != asked) return;
             try {
                 restarted();
                 if (rule.unseen()) look(app);  // what iOS has already is no copy
@@ -82,7 +82,7 @@ final class ClipboardSync {
             } catch (IOException | RuntimeException e) {
                 Log.w("iDroid", "clipboard to iOS: " + e.getClass().getSimpleName());
                 if (clip != null && tries < MAX_TRIES)
-                    MAIN.postDelayed(() -> toIos(app, clip, at, ask, generation, tries + 1), RETRY_MS);
+                    MAIN.postDelayed(() -> toIos(app, clip, at, ask, tries + 1), RETRY_MS);
             }
         });
     }
