@@ -88,6 +88,7 @@ bool failure_logged(std::string_view path) {
          path.ends_with("/SequoiaTranslator") || path.ends_with("/AppStore") || path.ends_with("/appstored") || path.ends_with("/amsaccountsd") ||
          path.ends_with("/itunesstored") || path == "/usr/libexec/idroid-daemon" ||
          path == "/usr/libexec/lsd" || path == "/usr/libexec/installd" ||
+         path == "/usr/libexec/replayd" ||  // screen recording
          path.ends_with("/healthd") || path.ends_with("/Fitness") || path.ends_with("/Health");
 }
 
