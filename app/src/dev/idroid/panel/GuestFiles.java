@@ -93,7 +93,11 @@ final class GuestFiles {
         deleteRetiredDaemons(root, "idroid-installd", "idroid-dns", "idroid-location");
         // iOS 16's status bar is not the one idroid-daemon publishes to: it has a daemon of its own.
         if (device == Device.PHONE && Gpu.cpuOnlySystem(c))
+        {
             copyCached(c, "assets/daemons-ios16/", new File(root, "usr/libexec"));
+            // The two names the Metal bundle opens for OpenGL ES shaders (scripts/build-gl16.sh).
+            copyCached(c, "assets/gl-ios16/", root);
+        }
         else deleteRetiredDaemons(root, "idroid-cellular", "idroid-commcenter", "idroid-parallax16.dylib",
                 "idroid-battery16.dylib");
         if (device == Device.PHONE) {

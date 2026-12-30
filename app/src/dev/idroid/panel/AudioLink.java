@@ -34,10 +34,8 @@ final class AudioLink {
     private static final int FORMAT = 0x55414449;  // 'IDAU'
     /** Silence after the last received PCM chunk before stopping the track to avoid underruns. */
     private static final int IDLE_MS = 50;
-    /** Target jitter cushion ahead of the playback head: absorbs a 21.3 ms guest IO cycle. */
-    private static final int TARGET_MS = 25;
-    /** Requested track capacity, subject to Android's minimum. */
-    private static final int BUFFER_MS = 60;
+    /** Requested track capacity, subject to Android's minimum: twice the largest cushion. */
+    private static final int BUFFER_MS = 2 * AudioCushion.MAX_MS;
     /** Discard oldest queued stream frames if total lag exceeds this threshold. */
     private static final int MAX_LAG_MS = 120;
     /** Upper bound on reported audio-to-haptic sync delay. */
@@ -448,6 +446,8 @@ final class AudioLink {
 
     private void run() {
         raiseAudioPriority();
+        // Kept over reconnects: a phone that needed the larger cushion needs it again.
+        AudioCushion cushionSize = new AudioCushion();
         byte[] header = new byte[16];
         AudioTimestamp ts = new AudioTimestamp();
         int attempt = 0;
@@ -495,7 +495,7 @@ final class AudioLink {
                     route();
                 }
                 int bufFrames = Math.max(1, track.getBufferSizeInFrames());
-                int target = Math.min(rate * TARGET_MS / 1000, Math.max(1, bufFrames / 2));
+                int target = Math.min(rate * cushionSize.ms() / 1000, Math.max(1, bufFrames / 2));
                 int holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
                 int holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
                 // Start as soon as the cushion is queued. A short alert may never fill the
@@ -504,9 +504,8 @@ final class AudioLink {
                 // Reset retry backoff only after format validation and AudioTrack init succeed.
                 attempt = 0;
                 int maxLagBytes = Math.max(bufBytes, rate * MAX_LAG_MS / 1000 * frame);
-                int keepBytes = (target + rate * 15 / 1000) * frame;
                 byte[] buf = new byte[Math.max(frame, rate / 100 * frame)];  // up to 10 ms per read
-                byte[] cushion = new byte[target * frame];
+                byte[] cushion = new byte[rate * AudioCushion.MAX_MS / 1000 * frame];  // silence
                 // AudioTrack's byte[] overload rejects PCM_FLOAT. Reuse one native buffer for both formats.
                 ByteBuffer pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
                 AudioCatchUp catchUp = new AudioCatchUp(rate, channels, bits, buf);
@@ -541,7 +540,7 @@ final class AudioLink {
                         long aheadFrames = written - played;
                         long totalLagBytes = Math.max(0L, aheadFrames) * frame + avail;
                         if (totalLagBytes > maxLagBytes && avail >= frame) {
-                            joined = catchUp.readJoin(in, avail, totalLagBytes - keepBytes);
+                            joined = catchUp.readJoin(in, avail, totalLagBytes - (target + rate * 15 / 1000) * frame);
                         }
                     }
                     int n = joined;
@@ -611,6 +610,9 @@ final class AudioLink {
                                 track.setPlaybackRate(rate);
                                 playing = rate;
                             }
+                            if (cushionSize.dryCount() > 0)
+                                Log.i(TAG, "sound ran dry " + cushionSize.dryCount() + " times in this burst; cushion "
+                                        + cushionSize.ms() + " ms");
                             idlePolicy.onStopped(now);
                             trackActive = false;
                             drainDeadline = 0;
@@ -658,9 +660,10 @@ final class AudioLink {
                         written = 0;
                         played = 0;
                         realEndFrame = 0;
+                        cushionSize.onStart(realNow);
                         // Prime <= half the track buffer before play() so start never blocks
                         // and AudioFlinger sees data on its first mixer cycle (zero startup underrun).
-                        int cw = writeFully(track, pcm, cushion, cushion.length);
+                        int cw = writeFully(track, pcm, cushion, target * frame);
                         written += cw / frame;
                         latencyMs = clampSyncMs(halLatencyMs + target * 1000 / rate);
                         track.play();
@@ -682,11 +685,16 @@ final class AudioLink {
                         long ahead = written - played;
                         if (joined != 0) catchUp.blend(joined, ahead <= 0);
                         if (ahead <= 0) {
-                            // Underrun after a host stall: re-prime a short jitter cushion.
-                            int cw = writeFully(track, pcm, cushion, cushion.length);
+                            // The speaker ran dry (heard as a crack). Prime again, with more.
+                            if (cushionSize.onDry(realNow))
+                                target = Math.min(rate * cushionSize.ms() / 1000, Math.max(1, bufFrames / 2));
+                            int cw = writeFully(track, pcm, cushion, target * frame);
                             written += cw / frame;
                             ahead = cw / frame;
                             level = target;
+                        } else if (cushionSize.ms() != AudioCushion.MIN_MS) {
+                            cushionSize.onSteady(realNow);
+                            target = Math.min(rate * cushionSize.ms() / 1000, Math.max(1, bufFrames / 2));
                         }
                         // Clock drift compensation when AudioTrack allows playback-rate adjustment.
                         // FastMixer tracks run at fixed native rate and reject setPlaybackRate().

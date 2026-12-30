@@ -286,6 +286,13 @@ if [ -f build/guest-cellular16/idroid-cellular ]; then
 else
   echo "build-apk.sh: no build/guest-cellular16/idroid-cellular: iOS 16 will show no mobile signal"
 fi
+if [ -d build/guest-gl16/System ]; then
+  mkdir -p "$O/assets/gl-ios16"
+  cp -R build/guest-gl16/System "$O/assets/gl-ios16/"
+  (cd "$O" && zip -q -r base.apk assets/gl-ios16)
+else
+  echo "build-apk.sh: no build/guest-gl16: iOS 16's OpenGL ES games will stay black"
+fi
 if [ -f build/guest-daemon/idroid-daemon-tvos ]; then
   mkdir -p "$O/assets/daemons-tv"
   cp build/guest-daemon/idroid-daemon-tvos "$O/assets/daemons-tv/idroid-daemon"
