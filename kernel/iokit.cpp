@@ -798,10 +798,11 @@ struct MacCredentials {
   std::mutex lock;
   acm::Contexts contexts;
 };
-MacCredentials& mac_credentials() {
-  static MacCredentials credentials;
-  return credentials;
-}
+// Made without code and never destroyed: a child that is just forked uses it
+// (forget_credentials), and may take neither a guard nor libc's lock of what to do at exit,
+// which a thread of its parent's, not here to give it back, may have held.
+[[clang::no_destroy]] constinit MacCredentials g_mac_credentials;
+MacCredentials& mac_credentials() { return g_mac_credentials; }
 
 bool conforms(const Node& n, const std::string& cls);
 bool accepting(const std::string& cls);

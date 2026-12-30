@@ -770,7 +770,8 @@ int guest_env(const char* gpath, const char** out) {
   if (identity::phone() &&
       !strcmp(gpath, "/System/Library/CoreServices/SpringBoard.app/SpringBoard")) {
     static const char* hole = getenv("IDROID_CAMERA_HOLE");
-    static const std::string variable = std::string("IDROID_CAMERA_HOLE=") + (hole ? hole : "");
+    // (Not destroyed at exit: a forked child may not take libc's lock of what to do then.)
+    [[clang::no_destroy]] static const std::string variable = std::string("IDROID_CAMERA_HOLE=") + (hole ? hole : "");
     if (hole) out[n++] = variable.c_str();
   }
   // iOS 16's wallpaper follows the phone's tilt (guest/panel/Parallax16.c).

@@ -1568,7 +1568,8 @@ static const std::vector<uint32_t>& dyld_candidates(const struct stat& file, uin
                                                     const uint32_t* words, uint64_t size) {
   static struct stat previous{};
   static uint64_t start, length;
-  static std::vector<uint32_t> indices;
+  // (Not destroyed at exit: a forked child may not take libc's lock of what to do then.)
+  [[clang::no_destroy]] static std::vector<uint32_t> indices;
   auto same_time = [](timespec a, timespec b) { return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec; };
   if (previous.st_dev != file.st_dev || previous.st_ino != file.st_ino || previous.st_size != file.st_size ||
       !same_time(previous.st_mtim, file.st_mtim) || !same_time(previous.st_ctim, file.st_ctim) ||
