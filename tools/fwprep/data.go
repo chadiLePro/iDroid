@@ -953,6 +953,7 @@ func dataCmd(args []string) error {
 	ikernel := fl.String("ikernel", "", "ikernel, which runs the firmware's newfs_apfs for the disk")
 	lockscreen := fl.Bool("lockscreen", false, "keep the phone's lock screen")
 	islandFill := fl.String("island-fill", "no", "yes, no, or keep: draw the idle Dynamic Island pill in SpringBoard")
+	emulated := fl.Bool("emulated", false, "the processor is emulated: iOS ends no process for taking longer than an iPhone's would")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
@@ -974,9 +975,38 @@ func dataCmd(args []string) error {
 	if err := prepareData(*root, *ikernel, *lockscreen, *islandFill); err != nil {
 		return err
 	}
+	if *emulated {
+		if err := seedNoWatchdogs(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot turn the scene watchdogs off: %v\n", err)
+		}
+	}
 	clearSetAside(*root)
 	return nil
 }
+
+// seedNoWatchdogs sets the switch of FrontBoard's own that keeps its watchdogs from ending
+// processes (-[FBProcess _shouldWatchdogWithDeclineReason:] reads the preference BKNoWatchdogs
+// of the app it is in: SpringBoard, PosterBoard). They give a process 10 seconds of wall clock
+// to make a scene, in which an emulated processor makes none: PosterBoard ended the wallpaper's
+// extension and SpringBoard chronod (the widgets) each time, and started them again, for ever.
+// A value that is there stays.
+func seedNoWatchdogs(root string) error {
+	path := filepath.Join(root, "private/var/Managed Preferences/mobile/.GlobalPreferences.plist")
+	if raw, err := os.ReadFile(path); err == nil {
+		doc := map[string]any{}
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if _, ok := doc[noWatchdogsKey]; ok {
+			return nil
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return mergePlist(path, map[string]any{noWatchdogsKey: true})
+}
+
+const noWatchdogsKey = "BKNoWatchdogs"
 
 // ReplayKit otherwise asks for HEVC at the first sample, which the guest
 // cannot encode (AVFoundation -11834). Its SDR H.264 writer is available.

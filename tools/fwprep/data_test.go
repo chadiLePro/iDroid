@@ -1746,3 +1746,38 @@ func TestPrepareDataPreservesCoreAnimationPrefs(t *testing.T) {
 		t.Fatalf("I/O error was misclassified as malformed: %v", err)
 	}
 }
+
+func TestSeedNoWatchdogs(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "private/var/Managed Preferences/mobile/.GlobalPreferences.plist")
+	read := func() map[string]any {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := map[string]any{}
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	if err := seedManagedGlobalPrefs(root, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedNoWatchdogs(root); err != nil {
+		t.Fatal(err)
+	}
+	if doc := read(); doc[noWatchdogsKey] != true || doc[deepFramebufferKey] != false {
+		t.Fatalf("%v", doc)
+	}
+	// A choice made there stays.
+	if err := mergePlist(path, map[string]any{noWatchdogsKey: false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedNoWatchdogs(root); err != nil {
+		t.Fatal(err)
+	}
+	if doc := read(); doc[noWatchdogsKey] != false {
+		t.Fatalf("%v", doc)
+	}
+}
