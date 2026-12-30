@@ -76,12 +76,25 @@ void test_mac_codecs_and_is_service() {
   check(is_service(kMacAerial), "WallpaperAerialsExtension is a service");
   check(is_service("/System/Applications/Photos.app/Contents/MacOS/Photos"), "Photos is a service");
   const char* app = "/private/var/containers/Bundle/Application/9D1AB3FC-8DDB-4678-81D8-F5FD10CB47D8/A.app/A";
-  check(ios16_codecs(kIos16Service) == kAvc, "iOS 16 mediaserverd decodes H.264");
+  check(ios16_codecs(kIos16Service) == (kAvc | kHevc), "iOS 16 mediaserverd decodes H.264 and HEVC");
   check(ios16_codecs(app) == 0, "an installed app is told of no hardware decoder");
   check(ios16_codecs(nullptr) == 0 && ios16_codecs("/Applications/Photos.app/Photos") == 0, "other iOS 16 programs get none");
   check(is_service(kIos16Service) && !is_service(app), "only mediaserverd may open the decoder device");
   check(!is_service(nullptr), "nullptr is not a service");
   check(!is_service("/System/Applications/Finder.app/Contents/MacOS/Finder"), "Finder is not a service");
+}
+
+// The sizes and profiles are those of iOS 16.6.1's own files and of an iPhone's camera.
+void test_ios16_film() {
+  const uint8_t main[] = {0x42, 1, 1, 1}, main10[] = {0x42, 1, 1, 2}, still[] = {0x42, 1, 1, 3}, range[] = {0x42, 1, 1, 4};
+  const uint8_t high_tier[] = {0x42, 1, 1, 0x22};
+  check(ios16_film(main, 4, 1920, 1080, false) && ios16_film(main10, 4, 3840, 2160, false), "a film goes to Android");
+  check(ios16_film(main, 4, 1080, 1920, false) && ios16_film(high_tier, 4, 1280, 720, false), "upright and high tier too");
+  check(!ios16_film(still, 4, 512, 512, false) && !ios16_film(still, 4, 4032, 3024, false), "a still picture does not");
+  check(!ios16_film(range, 4, 704, 704, false) && !ios16_film(range, 4, 1024, 1024, false), "nor its alpha");
+  check(!ios16_film(main, 4, 512, 512, false) && !ios16_film(main, 4, 656, 688, false), "nor a tile in the profile of a film");
+  check(!ios16_film(main, 4, 4000, 3000, true), "nor a full range picture");
+  check(!ios16_film(nullptr, 0, 1920, 1080, false) && !ios16_film(main, 3, 1920, 1080, false), "nor what cannot be read");
 }
 
 // open(2) refuses a path in ikernel's own image, so the caller gets a copy of its own.
@@ -95,6 +108,7 @@ void test_device_name() {
 }
 
 void test_targets() {
+  test_ios16_film();
   check(sizeof(kTargets) / sizeof(kTargets[0]) == 3, "three built-in targets (iOS, macOS and iOS 16)");
   check(kTargets[2].ios16 && !kTargets[2].mac && !kTargets[2].factory && !kTargets[2].hevc_factory &&
             !kTargets[2].create_session && kTargets[2].registration && kTargets[2].resolve,

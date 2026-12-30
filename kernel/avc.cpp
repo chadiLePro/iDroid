@@ -310,8 +310,28 @@ struct Video {
     return true;
   }
 
+  // See ios16_film. What cannot be told is no film.
+  bool film(int w, int h) {
+    auto extension = symbol<Ref (*)(Ref, Ref)>("CMFormatDescriptionGetExtension");
+    auto fullRange = symbol<Ref*>("kCMFormatDescriptionExtension_FullRangeVideo");
+    auto yes = symbol<Ref*>("kCFBooleanTrue");
+    if (!extension || !fullRange || !*fullRange || !yes || !*yes) return false;
+    const bool full = extension(format, *fullRange) == *yes;
+    Size count = 1;
+    for (Size i = 0; i < count && i < 16; i++) {
+      const uint8_t* data = nullptr;
+      Size size = 0;
+      int length = 0;
+      if (api.getParameterSet(format, i, &data, &size, &count, &length) || !data || size < 2) return false;
+      if (((data[0] >> 1) & 63) == 33) return ios16_film(data, size, w, h, full);
+    }
+    return false;
+  }
+
   bool configure() {
     auto dim = api.CMVideoFormatDescriptionGetDimensions(format);
+    // Before anything is sent: a picture costs Android no decoder.
+    if (active.ios16 && codec == kHevc && !film(dim.width, dim.height)) return false;
     if (dim.width <= 0 || dim.height <= 0 || dim.width > 4096 || dim.height > 4096 ||
         dim.width * dim.height > 4096 * 2304 || ((dim.width | dim.height) & 1))
       return false;

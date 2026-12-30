@@ -72,13 +72,23 @@ inline unsigned mac_codecs(const char* exe) {
   return 0;
 }
 
-// iOS 16 decodes in mediaserverd. Only that registers a decoder, and only for H.264: there
-// VideoToolbox has its own to go on to. An app that hears of hardware VP9
+// iOS 16 decodes in mediaserverd. Only that registers a decoder, and only for H.264 and HEVC:
+// there VideoToolbox has its own to go on to. An app that hears of hardware VP9
 // (VTIsHardwareDecodeSupported, answered in its own process) sends nothing else, and
-// YouTube played no video at all. HEVC stays with VCPHEVC, which also serves HEIC pictures.
+// YouTube played no video at all.
 inline constexpr char kIos16Service[] = "/usr/sbin/mediaserverd";
 inline unsigned ios16_codecs(const char* exe) {
-  return exe && !strcmp(exe, kIos16Service) ? kAvc : 0;
+  return exe && !strcmp(exe, kIos16Service) ? kAvc | kHevc : 0;
+}
+
+// Whether an HEVC stream on iOS 16 is a film and not a HEIC picture, which is hvc1 to VideoToolbox
+// too and stays with VCPHEVC. `sps` is its sequence parameter set. Apple's pictures are of the
+// profiles Main Still Picture or Range Extensions (the alpha), or tiles of at most 704 pixels;
+// a camera's are full range, which the frames from Android are not marked as.
+inline bool ios16_film(const uint8_t* sps, unsigned long size, int width, int height, bool full_range) {
+  if (!sps || size < 4 || full_range) return false;
+  const unsigned profile = sps[3] & 31;  // general_profile_idc, after the NAL header and one byte
+  return (profile == 1 || profile == 2) && (width > 720 || height > 720);
 }
 
 inline bool is_service(const char* exe) {

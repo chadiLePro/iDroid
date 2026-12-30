@@ -44,10 +44,13 @@ final class BootStats {
         return true;
     }
 
+    /** ikernel.args: iOS 16 keeps HEVC with its own decoder. Never reaches ikernel. */
+    static final String NO_HEVC = "--no-hevc-decoder";
+
     synchronized void endRestart() { restarting = false; }
 
     static boolean decoderFlag(String option) {
-        return "--avc-decoder".equals(option) || "--hevc-decoder".equals(option)
+        return NO_HEVC.equals(option) || "--avc-decoder".equals(option) || "--hevc-decoder".equals(option)
                 || "--vp9-decoder".equals(option) || "--av1-decoder".equals(option);
     }
 

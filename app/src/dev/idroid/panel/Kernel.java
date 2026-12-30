@@ -492,11 +492,16 @@ final class Kernel {
     static java.util.List<String> takeDecoderOptions(java.util.List<String> args, VideoDecoderLink.Guest guest) {
         java.util.List<String> requested = new java.util.ArrayList<>();
         boolean ios16 = guest == VideoDecoderLink.Guest.IOS16, mac = guest == VideoDecoderLink.Guest.MAC;
-        if (ios16) requested.add("--avc-decoder");
+        if (ios16) {
+            requested.add("--avc-decoder");
+            requested.add("--hevc-decoder");
+        }
         for (int i = 0; i < args.size() && args.get(i).startsWith("-"); ) {
             if (BootStats.decoderFlag(args.get(i))) {
                 String flag = args.remove(i);
-                if (!ios16 && (mac || "--avc-decoder".equals(flag) || "--hevc-decoder".equals(flag))) requested.add(flag);
+                if (BootStats.NO_HEVC.equals(flag)) {
+                    if (ios16) requested.remove("--hevc-decoder");
+                } else if (!ios16 && (mac || "--avc-decoder".equals(flag) || "--hevc-decoder".equals(flag))) requested.add(flag);
             } else i += BootStats.optionWidth(args.get(i));
         }
         return requested;
