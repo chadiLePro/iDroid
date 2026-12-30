@@ -1738,3 +1738,25 @@ func TestCacheFlushedBeforeStamp(t *testing.T) {
 		})
 	}
 }
+
+func TestEmulatedPatchesComeOnTopOfIOS16s(t *testing.T) {
+	dir := t.TempDir()
+	header := make([]byte, 0x68)
+	uuid, _ := hex.DecodeString(ios16CacheUUID)
+	copy(header[0x58:], uuid)
+	if err := os.WriteFile(filepath.Join(dir, "dyld_shared_cache_arm64e"), header, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { emulatedProcessor = false; selectCodePatches(t.TempDir()) }()
+	for _, emulated := range []bool{false, true, false} {
+		emulatedProcessor = emulated
+		selectCodePatches(dir)
+		want := len(ios16CodePatches)
+		if emulated {
+			want += len(ios16EmulatedPatches)
+		}
+		if len(activePatches) != want {
+			t.Errorf("emulated %v: %d patches, want %d", emulated, len(activePatches), want)
+		}
+	}
+}

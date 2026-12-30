@@ -1302,7 +1302,9 @@ func jobCmd(args []string) (result error) {
 	packages := fl.Bool("packages", false, "register the launch daemons of the rootless bootstrap's packages")
 	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
 	lockscreen := fl.String("lockscreen", "", "yes or no: keep the phone's lock screen; empty: leave it")
+	emulated := fl.Bool("emulated", false, "the processor is emulated, and the GPU a PC's or none")
 	fl.Parse(args)
+	emulatedProcessor = *emulated
 	if *root == "" || fl.NArg() != 0 {
 		usage()
 	}

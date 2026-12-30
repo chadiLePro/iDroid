@@ -1099,6 +1099,23 @@ var ios16CodePatches = []codePatch{
 	{addr: 0x1B429D0F0, expect: []uint32{0xF2E81048}, words: []uint32{0xF2E80A48}},
 }
 
+// Those for a PC's GPU or an emulated processor alone (`fwprep job -emulated`), on top.
+var emulatedProcessor bool
+
+const ios16CacheUUID = "27d5ae9924ff3d2fa638299d9d9e7865"
+
+var ios16EmulatedPatches = []codePatch{
+	// +[PBUIImageOnDiskFormat defaultATX] becomes +png, which follows it: PosterBoard keeps the
+	// lock screen's wallpaper as a picture of ASTC blocks, a format of phones' GPUs. A PC's have
+	// none and neither has the software compositor, and the wallpaper was black with both.
+	{addr: 0x1B3CD0068, expect: []uint32{0x52800882}, words: []uint32{branch(0x1B3CD0068, 0x1B3CD0074)}},
+	// +[XBApplicationSnapshotManifestImpl _outputFormatForSnapshot:], the pictures that apps
+	// open with, answers 0 (PNG) where it answered 1 (ASTC); 3 (JPEG) stays.
+	{addr: 0x1F8777360, expect: []uint32{0x1A9F07F4}, words: []uint32{0x52800014}},
+	{addr: 0x1F877739C, expect: []uint32{0x52800034}, words: []uint32{0x52800014}},
+	{addr: 0x1F87773C8, expect: []uint32{0x9A9F1514}, words: []uint32{0x9A9F1114}},
+}
+
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
 var patchesByCache = map[string][]codePatch{
@@ -1108,7 +1125,7 @@ var patchesByCache = map[string][]codePatch{
 	"ea61f97a47773ae1b13f1679d66c1aba": nil, // AppleTV14,1 24K312
 	// iOS 16.6.1 (20G81, iPhone14,7): codePatches target 27.2.1 addresses and do not
 	// apply here. None of them is ported yet: the cache is only rebased.
-	"27d5ae9924ff3d2fa638299d9d9e7865": ios16CodePatches,
+	ios16CacheUUID: ios16CodePatches,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	macCacheUUID:                       macCodePatches,
 }
@@ -1153,6 +1170,9 @@ func selectCodePatches(dir string) {
 	}
 	if p, ok := patchesByCache[id]; ok {
 		activePatches = p
+		if id == ios16CacheUUID && emulatedProcessor {
+			activePatches = slices.Concat(p, ios16EmulatedPatches)
+		}
 		if id == macCacheUUID {
 			const audio = "/System/Library/PrivateFrameworks/BluetoothAudio.framework/Versions/A/BluetoothAudio"
 			if addrs, err := imageAddresses(f.Name(), []string{audio}); err == nil && len(addrs) == 1 {
@@ -1806,6 +1826,9 @@ func refreshCachePatches(root string) error {
 		return nil // refreshMacCachePatches
 	}
 	version := phoneCachePatchVersion
+	if emulatedProcessor {
+		version = "emulated-1 " + version
+	}
 	dirs := []string{"private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld", iosCacheDir}
 	if isWatch(root) {
 		version = watchCachePatchVersion
