@@ -1874,14 +1874,15 @@ static void free_bluetoothd_of_chip(const Image& exe) {
 // iOS 16's powerd (20G81) works out Battery Health at each request for the power sources. It calls
 // the health unknown when it lacks the capacity or the battery's identity, and also when it lacks
 // what only an iPhone's gauge and thermalmonitord tell: the cell's resistance (0x02000000), the
-// limit for it (0x20000000), and whether power-offs are counted (0x00080000). An Android phone
-// tells none of the three. They stay unknown and find no fault; a capacity that cannot be told, or
-// one below Apple's 80 %, still counts as it does on an iPhone.
+// limit for it (0x20000000), whether power-offs are counted (0x00080000) and, on a device with an
+// SMC, the cell's disconnects (0x08000000). An Android phone tells none of the four. They stay
+// unknown and find no fault; a capacity that cannot be told, or one below Apple's 80 %, still
+// counts as it does on an iPhone.
 static void judge_battery_by_capacity(const Image& exe) {
   static constexpr uint8_t kUuid[16] = {0x8b, 0x33, 0x07, 0xff, 0x0b, 0x0a, 0x3b, 0xd8,
                                         0x82, 0x4b, 0x63, 0x42, 0x1d, 0xc8, 0xb0, 0x98};
   static constexpr ProgramWord kWords[] = {
-      {0x02b018, 0x52A54508, 0x52A10408},  // the unknowns' mask: 0x2a280000 -> 0x08200000
+      {0x02b018, 0x52A54508, 0x52A00408},  // the unknowns' mask: 0x2a280000 -> 0x00200000
   };
   if (patch_program(exe, kUuid, kWords, "Battery: powerd"))
     logf("ikernel: Battery: powerd judges the battery by its capacity");
