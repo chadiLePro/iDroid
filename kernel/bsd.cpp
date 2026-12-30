@@ -2533,6 +2533,16 @@ bool stderr_worth_logging(const void* buf, size_t len) {
         if (memmem(buf, len, w, strlen(w))) return told.fetch_add(1) < 600;
       return false;
     }
+    // A screen recording's steps (proc.cpp, screen_logged).
+    static const bool screen = exe.ends_with("/backboardd") || exe == "/usr/sbin/mediaserverd";
+    if (screen) {
+      for (const char* w : {"irtualDisplay", "irtualFrame", "irtual display", "vfb", "FVD", "loneMirror", "clone", "CMScreen",
+                            "creenCapture", "VTCompression", "VTPixelTransfer"})
+        if (memmem(buf, len, w, strlen(w))) return told.fetch_add(1) < 500;
+      return false;
+    }
+    static const bool recorder = exe == "/usr/libexec/replayd";
+    if (recorder) return told.fetch_add(1) < 1000;
     if (installer) return !memmem(buf, len, "] [", 3) && !memmem(buf, len, "IAP", 3) && told.fetch_add(1) < 1500;
     if (apps) {
       for (const char* w : {"com.apple.", "/Applications/", "[unspecified]", "[query]", "[xpc]", "fast-path", "chip ID",
