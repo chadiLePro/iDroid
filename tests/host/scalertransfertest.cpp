@@ -6,6 +6,8 @@
 // ASAN_OPTIONS=detect_leaks=0 /tmp/scaler-transfer
 #include <pthread.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -105,7 +107,78 @@ void cpu_writes(uint32_t id) { expect(id == 2 && destination.holds, "destination
 }  // namespace iosurface
 }  // namespace idroid
 
+// iOS 16's request for a recording's frame: a BGRA screen into a smaller 420f surface.
+void screen_copy16() {
+  constexpr unsigned sw = 1170, sh = 2532, dw = 888, dh = 1920, stride = 896;
+  source = {}, destination = {};
+  auto& s = source.props;
+  s.width = sw, s.height = sh, s.pixel_format = 0x42475241;
+  s.bytes_per_row = sw * 4, s.bytes_per_element = 4, s.element_width = 1, s.element_height = 1;
+  s.alloc_size = sw * 4 * sh;
+  source.bytes.resize(s.alloc_size);
+  // Smooth in x and y, so that the picture's value at a point is the formula's.
+  auto colour = [](double x, double y, double* rgb) {
+    rgb[0] = 255 * x / sw, rgb[1] = 255 * y / sh, rgb[2] = 255 * (1 - x / sw);
+  };
+  for (unsigned y = 0; y < sh; ++y)
+    for (unsigned x = 0; x < sw; ++x) {
+      double c[3];
+      colour(x + .5, y + .5, c);
+      uint8_t* p = source.bytes.data() + y * s.bytes_per_row + x * 4;
+      p[0] = uint8_t(c[2] + .5), p[1] = uint8_t(c[1] + .5), p[2] = uint8_t(c[0] + .5), p[3] = 255;
+    }
+  auto& d = destination.props;
+  d.width = dw, d.height = dh, d.pixel_format = 0x34323066, d.plane_count = 2, d.matrix = 6;
+  d.planes[0] = {dw, dh, 0, stride, stride * dh, 1, 1, 1};
+  d.planes[1] = {dw / 2, dh / 2, stride * dh, stride, stride * dh / 2, 2, 1, 1};
+  d.alloc_size = stride * dh * 3 / 2;
+  destination.bytes.assign(d.alloc_size, 42);
+  access.clear(), diagnostics.clear();
+  std::string r(0x170, 0);
+  put(r, 0, 1, 4), put(r, 4, 2, 4);
+  expect(!idroid::scaler::screen_copy16(1, r) && access == "RW", "iOS 16: the whole screen into a 420f frame");
+  double worst = 0;
+  bool padding = true;
+  for (unsigned y = 0; y < dh; ++y) {
+    for (unsigned x = 0; x < dw; ++x) {
+      double c[3];
+      colour((x + .5) * sw / dw, (y + .5) * sh / dh, c);
+      const double luma = .299 * c[0] + .587 * c[1] + .114 * c[2];
+      worst = std::max(worst, std::abs(luma - destination.bytes[y * stride + x]));
+      if (x % 2 || y % 2) continue;
+      colour((x + 1.) * sw / dw, (y + 1.) * sh / dh, c);
+      const double l = .299 * c[0] + .587 * c[1] + .114 * c[2];
+      const uint8_t* q = destination.bytes.data() + stride * dh + y / 2 * stride + x;
+      worst = std::max({worst, std::abs(128 + (c[2] - l) / 1.772 - q[0]), std::abs(128 + (c[0] - l) / 1.402 - q[1])});
+    }
+    for (unsigned x = dw; x < stride; ++x) padding &= destination.bytes[y * stride + x] == 42;
+  }
+  printf("     largest difference %.2f codes\n", worst);
+  expect(worst < 1.6 && padding, "iOS 16: its colours are BT.601's, full range, and no byte beside the picture is written");
+
+  // A rectangle: iOS 16 has the destination's at 0x58.
+  std::fill(destination.bytes.begin(), destination.bytes.end(), 42);
+  put(r, 0x38, uint64_t(sw) << 16), put(r, 0x40, uint64_t(sh) << 16);
+  put(r, 0x58, 100, 4), put(r, 0x5c, 200, 4), put(r, 0x60, 400, 4), put(r, 0x64, 800, 4);
+  expect(!idroid::scaler::screen_copy16(1, r), "iOS 16: into a rectangle");
+  bool inside = true;
+  for (unsigned y = 0; y < dh; ++y)
+    for (unsigned x = 0; x < dw; ++x)
+      if (!(x >= 100 && x < 500 && y >= 200 && y < 1000)) inside &= destination.bytes[y * stride + x] == 42;
+  expect(inside && destination.bytes[200 * stride + 100] != 42, "iOS 16: nothing outside the rectangle");
+
+  put(r, 0x20, 1), access.clear();
+  expect(idroid::scaler::screen_copy16(1, r.substr(0, 0x168)) == bad && access.empty(), "iOS 16: a short request is refused");
+  destination = source;
+  destination.holds = 0;
+  std::string whole(0x170, 0);
+  put(whole, 0, 1, 4), put(whole, 4, 2, 4);
+  expect(idroid::scaler::screen_copy16(1, whole) == unsupported && access.empty(),
+         "iOS 16: a copy into anything but a Y'CbCr surface is refused");
+}
+
 int main() {
+  screen_copy16();
   reset();
   refused(std::string(8, 0), bad, "request-size");
   reset(); source.exists = false;

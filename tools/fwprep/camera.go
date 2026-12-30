@@ -458,10 +458,14 @@ const (
 	camera16OldClass  = "AppleH13CamIn"
 )
 
-// camera16Services is cameraServices for iOS 16: the camera under the name it looks for, and no
-// scaler, which the whole system would take up and whose requests have another layout there.
+// camera16Services is cameraServices for iOS 16: the camera under the name it looks for, and the
+// scaler, which the kernel shows to the window server alone (iokit.cpp, matches) and which names no
+// capabilities: QuartzCore then keeps the limits it has without one.
 func camera16Services(id *ids) []*regNode {
-	return []*regNode{service("iDroidCamera", camera16Class, base, vDict{{"FirmwareLoaded", vBool(true)}}, id)}
+	return []*regNode{
+		service("iDroidCamera", camera16Class, base, vDict{{"FirmwareLoaded", vBool(true)}}, id),
+		service("iDroidScreenScaler", "AppleM2ScalerCSCDriver", base, nil, id),
+	}
 }
 
 func publishCameraServices(path string, ios16 bool) error {

@@ -46,6 +46,9 @@ constexpr size_t kSrcRect = 0x28;
 // The destination rectangle in pixels, 32 bits each: x, y, width, height. A zero width is the
 // whole surface.
 constexpr size_t kDstRect = 0x60;
+// iOS 16's (IOSurfaceAcceleratorTransformSurface): 0x170 bytes, the same up to the source
+// rectangle, with the destination's 8 bytes earlier.
+constexpr size_t kRequestSize16 = 0x170, kDstRect16 = 0x58;
 
 enum class Kind { kNone, kRgb32, kYuv8, kYuv10 };
 
@@ -525,6 +528,71 @@ bool try_copy_or_filter_yuv8(const PlaneCopy& c, int rows, bool turn) {
   return true;
 }
 
+// 32-bit RGB to a plane of 8-bit Y'CbCr, upright: the screen into a recording's frame, for every
+// frame of it. As copy_rows, with the steps in another order: the two rows are blended, the
+// blend is converted across the source's width, and the result is sampled along the row. The
+// first two are loops over whole rows, which the compiler does many pixels at a time.
+struct RgbToYuv {
+  const PlaneCopy& plane;
+  std::vector<Tap> x, y;
+  int lo, hi;  // the source's columns the taps read: [lo, hi)
+};
+
+template <int plane>
+void rgb_to_yuv8_rows(void* ctx, int first, int last) {
+  const auto& job = *static_cast<const RgbToYuv*>(ctx);
+  const PlaneCopy& c = job.plane;
+  const Plane& src = c.s->pl[0];
+  const Plane& dst = c.d->pl[plane];
+  const Format f = c.s->f;
+  constexpr int channels = plane + 1;  // luma, or a Cb, Cr pair
+  const int n = job.hi - job.lo, out = int(job.x.size());
+  std::vector<uint16_t> rgb(3 * size_t(n)), line(size_t(n) * channels);
+  uint16_t* mixed = rgb.data();
+  for (int row = first; row < last; ++row) {
+    const Tap& t = job.y[row];
+    const uint8_t* __restrict a = src.p + uint64_t(t.lo) * src.stride + uint64_t(job.lo) * 4;
+    const uint8_t* __restrict b = src.p + uint64_t(t.hi) * src.stride + uint64_t(job.lo) * 4;
+    const uint32_t wb = t.weight, wa = 256 - wb;
+    const int at[3] = {f.r, f.g, f.b};
+    for (int i = 0; i < 3; ++i) {
+      uint16_t* __restrict m = mixed + size_t(n) * i;
+      const uint8_t* __restrict pa = a + at[i];
+      const uint8_t* __restrict pb = b + at[i];
+      for (int x = 0; x < n; ++x) m[x] = uint16_t(pa[4 * x] * wa + pb[4 * x] * wb);  // codes of 256 units
+    }
+    const uint16_t* __restrict r = mixed;
+    const uint16_t* __restrict g = mixed + n;
+    const uint16_t* __restrict bl = mixed + 2 * size_t(n);
+    for (int i = 0; i < channels; ++i) {
+      const int k = plane + i;
+      const int32_t mr = c.k->m[k][0], mg = c.k->m[k][1], mb = c.k->m[k][2];
+      const int32_t off = int32_t(c.k->off[k] * 256 / 257);  // its units are 257 to a code
+      uint16_t* __restrict l = line.data() + size_t(n) * i;
+      for (int x = 0; x < n; ++x) {
+        const int32_t v = (mr * r[x] + mg * g[x] + mb * bl[x] + off) >> 12;
+        l[x] = uint16_t(std::clamp(v, 0, 65280));
+      }
+    }
+    uint8_t* __restrict q = dst.p + uint64_t(c.y0 + row) * dst.stride + uint64_t(c.x0) * channels;
+    for (int x = 0; x < out; ++x) {
+      const Tap& h = job.x[x];
+      for (int i = 0; i < channels; ++i) {
+        const uint16_t* l = line.data() + size_t(n) * i - job.lo;
+        q[x * channels + i] = uint8_t((l[h.lo] * (256 - h.weight) + l[h.hi] * h.weight + 32768) >> 16);
+      }
+    }
+  }
+}
+
+void rgb_to_yuv8(const PlaneCopy& c, int rows) {
+  const Plane& src = c.s->pl[0];
+  const Walk& w = c.walk[0];
+  RgbToYuv job{c, taps(w.x0, w.dxx, c.x1 - c.x0, src.w), taps(w.y0, w.dyy, rows, src.h), src.w, 0};
+  for (const Tap& t : job.x) job.lo = std::min(job.lo, t.lo), job.hi = std::max(job.hi, t.hi + 1);
+  Pool::run(rows, c.plane ? rgb_to_yuv8_rows<1> : rgb_to_yuv8_rows<0>, &job);
+}
+
 void copy_rows(void* ctx, int first, int last) {
   const PlaneCopy& c = *static_cast<const PlaneCopy*>(ctx);
   const Image& s = *c.s;
@@ -638,6 +706,10 @@ void copy(const iosurface::Props& sp, const uint8_t* sbase, Rect from, const ios
       c.walk[spl] = {fixed(sx), fixed(sy), fixed(ex * ax * rx), fixed(ex * ay * ry), fixed(ey * bx * rx),
                      fixed(ey * by * ry)};
     }
+    if (s.f.kind == Kind::kRgb32 && d.f.kind == Kind::kYuv8 && !(transform & kTurn)) {
+      rgb_to_yuv8(c, y1 - c.y0);
+      continue;
+    }
     Pool::Fn rows = copy_rows;
     if (s.f.kind == Kind::kYuv8 && sp.pixel_format == dp.pixel_format) {
       if (sbase != dbase && try_copy_or_filter_yuv8(c, y1 - c.y0, transform & kTurn)) continue;
@@ -672,8 +744,8 @@ uint64_t now_us() {
   return uint64_t(ts.tv_sec) * 1000000 + uint64_t(ts.tv_nsec) / 1000;
 }
 
-int32_t transfer(const std::string& in) {
-  if (in.size() < kRequestSize) {
+int32_t transfer(const std::string& in, size_t request_size, size_t dst_rect, bool yuv_only) {
+  if (in.size() < request_size) {
     ILOG(kMissing, "scaler: refused pid %d reason request-size bytes %zu -> %#x", getpid(), in.size(),
          static_cast<uint32_t>(kIOReturnBadArgument));
     return kIOReturnBadArgument;
@@ -695,7 +767,7 @@ int32_t transfer(const std::string& in) {
     return kIOReturnNotFound;
   }
   const uint32_t transform = u64(kOptions) & 0x1f;
-  if (!knows(s.p) || !knows(d.p) || (transform & ~(kMirrorX | kMirrorY | kTurn))) {
+  if (!knows(s.p) || !knows(d.p) || (transform & ~(kMirrorX | kMirrorY | kTurn)) || (yuv_only && !d.p.plane_count)) {
     // Not done: a caller that can falls back to its own copy.
     ILOG(kMissing, "scaler: transfer %u (%s) -> %u (%s) transform %#x: unsupported pid %d src-known %u dst-known %u -> %#x",
          s.id, code(s.p.pixel_format).s, d.id, code(d.p.pixel_format).s, transform, getpid(), unsigned(knows(s.p)),
@@ -711,7 +783,7 @@ int32_t transfer(const std::string& in) {
          code(s.p.pixel_format).s, from.x, from.y, from.w, from.h, static_cast<uint32_t>(kIOReturnBadArgument));
     return kIOReturnBadArgument;
   }
-  Box to{u32(kDstRect), u32(kDstRect + 4), u32(kDstRect + 8), u32(kDstRect + 12)};
+  Box to{u32(dst_rect), u32(dst_rect + 4), u32(dst_rect + 8), u32(dst_rect + 12)};
   if (!to.w || !to.h) to = {0, 0, uint32_t(d.p.width), uint32_t(d.p.height)};
   if (to.x >= d.p.width || to.y >= d.p.height) {
     ILOG(kMissing, "scaler: refused pid %d reason destination-rect surface %u %llux%llu %s [%u %u %u %u] -> %#x",
@@ -738,12 +810,16 @@ int32_t transfer(const std::string& in) {
 int32_t method(uint32_t selector, const std::string& in) {
   switch (selector) {
     case 1:  // transfer
-      return transfer(in);
+      return transfer(in, kRequestSize, kDstRect, false);
     default:
       // The rest (settings, filter coefficients, histograms) change nothing a copy here does:
       // accepted.
       return 0;
   }
+}
+
+int32_t screen_copy16(uint32_t selector, const std::string& in) {
+  return selector == 1 ? transfer(in, kRequestSize16, kDstRect16, true) : 0;
 }
 
 }  // namespace idroid::scaler

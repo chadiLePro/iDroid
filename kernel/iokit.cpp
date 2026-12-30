@@ -2391,6 +2391,11 @@ std::string path_of(int i, const std::string& plane) {
 
 bool matches(int i, const Value& m);
 
+bool window_server() {
+  static const bool is = std::string_view(g_exe_path).ends_with("/backboardd");
+  return is;
+}
+
 bool prop_match(const Value& props, const Value& want) {
   for (const auto& kv : want.dict) {
     const Value* have = props.get(kv.first.c_str());
@@ -2403,6 +2408,10 @@ bool matches(int i, const Value& m) {
   const Node& n = g_nodes[i];
   // A program kept from the GPU finds no accelerator, and Metal gives it no device.
   if (n.cls == "RgfxAccelerator" && gpu::kept_from_here()) return false;
+  // iOS 16's window server alone finds the scaler, which it copies the screen with for a
+  // recording: everything else goes on without one (scaler::screen_copy16).
+  if (n.cls == "AppleM2ScalerCSCDriver" && identity::phone() && identity::os_major() == 16 && !window_server())
+    return false;
   if (!published(n)) return false;
   if (const Value* v = m.get("IOProviderClass"))
     if (!conforms(n, v->s)) return false;
@@ -8050,6 +8059,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             copy_latest(g_latest_motion);
           }
         }
+      } else if (cls == "AppleM2ScalerCSCDriver" && !async && identity::phone() && identity::os_major() == 16) {
+        out.ret = window_server() ? scaler::screen_copy16(selector, inband) : kIOReturnUnsupported;
+        // The first copy of each result says how a recording does.
+        if (selector == 1) {
+          static std::atomic<int32_t> last{-1};
+          if (last.exchange(out.ret) != out.ret) logf("iokit: iOS 16 screen copy (%zu bytes): %#x", inband.size(), out.ret);
+        }
+        if (out.ret) return true;
       } else if (cls == "AppleM2ScalerCSCDriver" && !async) {
         // CPU scaler::transfer does not wait on or signal IOSurfaceSharedEvent ports carried in
         // IOSurfaceAccelerator requests. Returning success without signaling leaves CARenderServer

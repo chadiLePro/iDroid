@@ -694,6 +694,10 @@ func TestCameraIOS16Profile(t *testing.T) {
 			bytes.Contains(reg, []byte(camera16OldClass)) {
 			t.Fatal("wrong iOS 16 camera services")
 		}
+		// The screen's scaler, once, naming no capabilities (camera16Services).
+		if n := bytes.Count(reg, []byte("iDroidScreenScaler")); n != 1 || bytes.Contains(reg, []byte("IOSurfaceAcceleratorCapabilitiesDict")) {
+			t.Fatalf("%d screen scalers, or one with capabilities", n)
+		}
 		if i == 1 && !bytes.Equal(before, reg) {
 			t.Fatal("registry changed on the second run")
 		}

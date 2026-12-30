@@ -15,6 +15,11 @@ namespace idroid::scaler {
 
 // A user-client method: `in` is the structure input. Returns an IOReturn.
 int32_t method(uint32_t selector, const std::string& in);
+// The same as iOS 16 asks for it, whose request has another layout, for its window server alone:
+// it copies the screen into a virtual display's buffer (a screen recording) with the scaler and
+// with nothing else. Any copy but one into a two-plane Y'CbCr surface is refused, as all were
+// before there was a scaler, and the window server does without.
+int32_t screen_copy16(uint32_t selector, const std::string& in);
 
 // The source rectangle, in pixels (a fraction where the caller gives one).
 struct Rect {

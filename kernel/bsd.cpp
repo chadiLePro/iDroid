@@ -2512,6 +2512,11 @@ uint32_t* cv_useq(uint64_t cv) {
 // What of a guest's stderr comes to the kernel log: an exception, and where the process
 // is a store one, a line that tells of a failure (at most 1500 of them per process, 3000 with `--log missing`).
 bool stderr_worth_logging(const void* buf, size_t len) {
+  // iOS 16's mediaserverd, dozens of times a second while it plays.
+  if (memmem(buf, len, "HALS_IOStreamDSP", 16)) {
+    static std::atomic<int> told{0};
+    return told.fetch_add(1) < 3;
+  }
   if (memmem(buf, len, "xception", 8) || memmem(buf, len, "call stack", 10)) return true;
   if (!proc::g_stderr_errors) return false;
   // The steps of an IPA's installation on iOS 16, and what LaunchServices makes of its app: not
@@ -2542,7 +2547,11 @@ bool stderr_worth_logging(const void* buf, size_t len) {
       return false;
     }
     static const bool recorder = exe == "/usr/libexec/replayd";
-    if (recorder) return told.fetch_add(1) < 1000;
+    if (recorder) {
+      for (const char* w : {"[monitor]", "StateMonitor", "[process]", "[discovery]"})
+        if (memmem(buf, len, w, strlen(w))) return false;
+      return told.fetch_add(1) < 500;
+    }
     if (installer) return !memmem(buf, len, "] [", 3) && !memmem(buf, len, "IAP", 3) && told.fetch_add(1) < 1500;
     if (apps) {
       for (const char* w : {"com.apple.", "/Applications/", "[unspecified]", "[query]", "[xpc]", "fast-path", "chip ID",
