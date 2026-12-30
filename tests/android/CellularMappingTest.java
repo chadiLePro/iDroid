@@ -43,12 +43,27 @@ public final class CellularMappingTest {
         type(20, 5, 11);
         type(18, 1, 0);    // calls over Wi-Fi are no mobile network
 
+        if (!CellularMapping.shown(5, true) || CellularMapping.shown(2, true) || !CellularMapping.shown(2, false)
+                || CellularMapping.shown(0, false)) throw new AssertionError("shown cards");
+        if (!"BASE".equals(CellularMapping.name(null, " ", "BASE", "x")) || !CellularMapping.name((String) null).isEmpty())
+            throw new AssertionError("carrier name");
         status(false, true, 0, 5);     // voice service without a data type
         status(false, false, 6, 5);    // data-only LTE still counts as service
         status(false, false, 0, 2);    // no service while the radio is on
         status(true, false, 0, 0);     // radio off, no cached type
         status(true, false, 10, 0);    // radio off before Android clears the previous 5G type
 
+        long proximus = CellularMapping.LTE | CellularMapping.NR | 1 << 14;
+        int five = CellularMapping.settings(true, false, proximus, proximus);
+        if (five != (1 << 31 | 1 | 4 | 4 << 4) || CellularMapping.settings(true, false, 0, 0) != five)
+            throw new AssertionError("5G allowed, or not known");
+        long four = CellularMapping.allowed(proximus, CellularMapping.RATE_LTE);
+        if (four != (CellularMapping.LTE | 1 << 14) || CellularMapping.allowed(four, CellularMapping.RATE_5G) != proximus
+                || CellularMapping.settings(false, true, four, proximus) != (1 << 31 | 2 | 4 | 3 << 4))
+            throw new AssertionError("no faster than LTE");
+        if (CellularMapping.usage(true, false) != 0 || CellularMapping.usage(true, true) != 1
+                || CellularMapping.usage(false, false) != 2 || CellularMapping.usage(false, true) != 3)
+            throw new AssertionError("whose data it is");
         carrier("", "");
         carrier("  Viettel ", "Viettel");
         carrier("中国移动", "中国移动");

@@ -216,6 +216,7 @@ jobs:
             app/src/dev/idroid/panel/PackageBootstrap.java app/src/dev/idroid/panel/PackageDownload.java app/src/dev/idroid/panel/Pin.java tests/host/PinTest.java \
             tests/host/PackageBootstrapTest.java tests/android/PackageDownloadTest.java \
             app/src/dev/idroid/panel/PosterCache.java tests/android/PosterCacheTest.java \
+            app/src/dev/idroid/panel/AdhocSignature.java tests/android/AdhocSignatureTest.java \
             app/src/dev/idroid/panel/IconCache.java tests/android/IconCacheTest.java \
             app/src/dev/idroid/panel/MacDesktop.java tests/android/MacDesktopTest.java \
             app/src/dev/idroid/panel/ScrollPacing.java tests/android/ScrollPacingTest.java \
@@ -275,9 +276,13 @@ jobs:
             app/src/dev/idroid/panel/PhantomGuide.java tests/android/PhantomGuideTest.java \
             app/src/dev/idroid/panel/BatteryPrompt.java tests/android/BatteryPromptTest.java \
             app/src/dev/idroid/panel/LockScreen.java tests/android/LockScreenTest.java \
+            app/src/dev/idroid/panel/LockCode.java tests/android/LockCodeTest.java \
+            app/src/dev/idroid/panel/LowPowerRule.java tests/android/LowPowerRuleTest.java \
+            app/src/dev/idroid/panel/BatteryHealth.java tests/android/BatteryHealthTest.java \
             app/src/dev/idroid/panel/ColorTransformState.java tests/android/ColorTransformStateTest.java \
-            app/src/dev/idroid/panel/CellularMapping.java tests/android/CellularMappingTest.java
-          for cls in PackageBootstrapTest PackageDownloadTest PhoneDisplayTest DeviceTierTest AudioCatchUpTest PosterCacheTest IconCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
+            app/src/dev/idroid/panel/CellularMapping.java tests/android/CellularMappingTest.java \
+            app/src/dev/idroid/panel/StepTotal.java tests/host/StepTotalTest.java
+          for cls in PackageBootstrapTest PackageDownloadTest PhoneDisplayTest DeviceTierTest AudioCatchUpTest PosterCacheTest AdhocSignatureTest IconCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
                      AudioIdlePolicyTest AlarmPairTest CountdownPairTest StopwatchPairTest \
                      ExternalTrackpadTest AvcProtocolTest BluetoothDiscoveryTest BluetoothAttributesTest \
                      BluetoothSinkTest BluetoothHandoffTest TorchLinkTest FirmwareChunkLogTest \
@@ -289,7 +294,7 @@ jobs:
                      CameraSelectionTest CameraLensGeometryTest CameraFlashTest \
                      PenStateTest \
                      BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest CameraMeteringTest ExitSummaryTest HapticDetectorTest RichTapWorkerTest NetworkReportTest \
-                     UpdateSiteTest UpdateFeedTest UpdateVersionTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest BatteryPromptTest LockScreenTest ColorTransformStateTest CellularMappingTest BluetoothSbcTest BluetoothRfcommTest PinTest AndroidFolderStreamTest; do
+                     UpdateSiteTest UpdateFeedTest UpdateVersionTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest BatteryPromptTest LockScreenTest LockCodeTest LowPowerRuleTest BatteryHealthTest ColorTransformStateTest CellularMappingTest StepTotalTest BluetoothSbcTest BluetoothRfcommTest PinTest AndroidFolderStreamTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done
           # Against small stand-ins for Android's classes, which are kept out of the other tests.
@@ -313,6 +318,7 @@ jobs:
             app/src/dev/idroid/panel/PrivilegeBinderProvider.java \
             app/src/dev/idroid/panel/PrivilegeRootServer.java \
             app/src/dev/idroid/panel/HostPrivilege.java \
+            app/src/dev/idroid/panel/CellularMapping.java \
             tests/android/HostPrivilegeTest.java
           java -cp "$PRIV_CP" dev.idroid.panel.DaemonClientTest
           java -cp "$PRIV_CP" dev.idroid.panel.BootstrapAccountsTest

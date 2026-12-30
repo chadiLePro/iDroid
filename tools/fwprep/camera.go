@@ -66,10 +66,48 @@ func profileLensName(unique string) string {
 	return ""
 }
 
+// iOS 16's D27 profile has no "uniqueName": its devices go by "localizedName" (its microphone has
+// neither), and its CMCapture looks for an ISP's service and module by name (camera16).
+func ios16CameraProfile(devices []any) bool {
+	for _, entry := range devices {
+		device, _ := entry.(map[string]any)
+		if _, ok := device["uniqueName"]; ok {
+			return false
+		}
+	}
+	return len(devices) > 0
+}
+
+// nameIOS16Devices gives an iOS 16 profile's devices the names the rest here, and the guest
+// provider, know them by. iOS 16 does not read the key.
+func nameIOS16Devices(devices []any) {
+	if !ios16CameraProfile(devices) {
+		return
+	}
+	for _, entry := range devices {
+		device, _ := entry.(map[string]any)
+		if name, ok := device["localizedName"].(string); ok {
+			device["uniqueName"] = name
+		} else if device["mediaType"] == "soun" {
+			device["uniqueName"] = "Microphone"
+		}
+	}
+}
+
 func cameraCmd(args []string) error {
-	withMic := len(args) == 4 && args[3] == "-microphone"
-	if len(args) != 3 && !withMic {
-		return fmt.Errorf("camera needs ROOT PROVIDER CAPABILITIES.json [-microphone]")
+	withMic, soundRoutes, known := false, false, len(args) >= 3
+	for _, option := range args[min(3, len(args)):] {
+		switch option {
+		case "-microphone":
+			withMic = true
+		case "-sound-routes":
+			soundRoutes = true
+		default:
+			known = false
+		}
+	}
+	if !known {
+		return fmt.Errorf("camera needs ROOT PROVIDER CAPABILITIES.json [-microphone] [-sound-routes]")
 	}
 	var lenses map[string]cameraLens
 	inventory, err := os.ReadFile(args[2])
@@ -102,6 +140,12 @@ func cameraCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	var stock map[string]any
+	if _, err := plist.Unmarshal(source, &stock); err != nil {
+		return err
+	}
+	stockDevices, _ := stock["AVCaptureDevices"].([]any)
+	ios16 := ios16CameraProfile(stockDevices)
 	profile, err := configureCameraProfile(source, lenses, withMic)
 	if err != nil {
 		return err
@@ -119,6 +163,24 @@ func cameraCmd(args []string) error {
 	}
 	if err = writeCameraFile(target, module); err != nil {
 		return err
+	}
+	if ios16 {
+		patched, ok, err := patchCamera16Module(module)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fmt.Println("camera: provider not known, left as it is for iOS 16")
+		}
+		if err = writeCameraFile(filepath.Join(root, camera16Module), patched); err != nil {
+			return err
+		}
+		if err = patchVirtualAudio16(root, soundRoutes); err != nil {
+			fmt.Println("camera: sound routes:", err)
+		}
+		if err = os.Remove(filepath.Join(root, camera16OldModule)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	if err = writeCameraFile(path, profile); err != nil {
 		return err
@@ -142,7 +204,7 @@ func cameraCmd(args []string) error {
 			return err
 		}
 	}
-	return publishCameraServices(filepath.Join(root, registryDir, registryFile))
+	return publishCameraServices(filepath.Join(root, registryDir, registryFile), ios16)
 }
 
 func configureCameraProfile(source []byte, lenses map[string]cameraLens, withMic bool) ([]byte, error) {
@@ -151,6 +213,7 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens, withMic
 		return nil, err
 	}
 	devices, _ := profile["AVCaptureDevices"].([]any)
+	nameIOS16Devices(devices)
 	var active []any
 	var microphone map[string]any
 	seen := map[string]bool{}
@@ -379,7 +442,26 @@ func seedCameraPreference(root, file, key string, value any) error {
 	return writeFileAtomic(path, out)
 }
 
-func publishCameraServices(path string) error {
+// A module and service iOS 16's CMCapture tries (FigCaptureGetCaptureDeviceCreateFunction), of
+// which the shared cache has no image of its own.
+// ios16CodePatches has it take the module's ISPCaptureDeviceCreate.
+const (
+	camera16Module = "System/Library/MediaCapture/H10ISP.mediacapture"
+	camera16Class  = "AppleH10CamIn"
+
+	// What an earlier build used. 16.6.1's shared cache has Apple's own H13ISP, which dyld takes
+	// over the file here, and it has no ISPCaptureDeviceCreate.
+	camera16OldModule = "System/Library/MediaCapture/H13ISP.mediacapture"
+	camera16OldClass  = "AppleH13CamIn"
+)
+
+// camera16Services is cameraServices for iOS 16: the camera under the name it looks for, and no
+// scaler, which the whole system would take up and whose requests have another layout there.
+func camera16Services(id *ids) []*regNode {
+	return []*regNode{service("iDroidCamera", camera16Class, base, vDict{{"FirmwareLoaded", vBool(true)}}, id)}
+}
+
+func publishCameraServices(path string, ios16 bool) error {
 	tree, err := readRegistry(path)
 	if err != nil {
 		return err
@@ -392,7 +474,19 @@ func publishCameraServices(path string) error {
 			continue
 		}
 		ids := &ids{maxRegistryID(tree) + 1}
-		for _, s := range cameraServices(ids) {
+		wanted := cameraServices
+		if ios16 {
+			wanted = camera16Services
+			kept := services[:0:0]
+			for _, entry := range services {
+				node, _, _ := registryNodes(entry)
+				if cls, _ := node.get("class"); cls != vStr(camera16OldClass) {
+					kept = append(kept, entry)
+				}
+			}
+			services = kept
+		}
+		for _, s := range wanted(ids) {
 			idx := -1
 			for i, entry := range services {
 				node, _, _ := registryNodes(entry)

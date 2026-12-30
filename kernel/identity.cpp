@@ -136,6 +136,8 @@ bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, 
     snprintf(mode, sizeof mode, "%ux%u@%u%s|%s|v2\n", width, height, display_scale(),
              dynamic_island ? " island" : "", get().machine);
   }
+  // The answers kept from before iokit.cpp's gestalt_property_keys lack the audio ones.
+  if (os_major() < 17) snprintf(mode + strlen(mode) - 1, sizeof mode - strlen(mode) + 1, "|keys1\n");
   if (!had_marker || strcmp(last, mode) != 0) {
     if (unlink(cache.c_str()) == 0 || errno == ENOENT) {
       if (FILE* f = fopen(marker.c_str(), "w")) {
@@ -155,7 +157,8 @@ bool configure_display(const char* spec) {
   // (PhoneDisplayTest and tests/host/identitytest.cpp check both sides).
   unsigned w, h, scale;
   if (sscanf(spec, "%4ux%4u@%1u", &w, &h, &scale) != 3) return false;
-  for (unsigned points : {320u, 346u, 360u, 390u, 406u, 460u, 520u}) {
+  // 393 is the iPhone 14 Pro's point width (1179 x 2556 at @3x): the Dynamic Island display.
+  for (unsigned points : {320u, 346u, 360u, 390u, 393u, 406u, 460u, 520u}) {
     if ((scale == 2 || scale == 3) && w == points * scale && h % (2 * scale) == 0 &&
         h >= 2 * ((points * 422 + 195) / 390) * scale && h <= 2 * ((points * 5 + 2) / 4) * scale) {
       char mode[32];
@@ -180,6 +183,8 @@ bool tv() {
 bool watch() { get(); return strncmp(g_root_machine, "Watch", 5) == 0; }
 bool vision() { get(); return strcmp(g_root_machine, "RealityDevice14,1") == 0; }
 bool mac() { get(); return strncmp(g_root_machine, "Mac", 3) == 0; }
+
+int os_major() { return atoi(get().os_version); }
 
 bool ios() { return phone() || strncmp(g_root_machine, "iPad", 4) == 0; }
 

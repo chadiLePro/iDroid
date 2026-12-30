@@ -622,6 +622,9 @@ func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *
 		services = append(services, stylusService(id))
 		services = append(services, motionServices(id)...)
 		services = append(services, ringerService(id), keyboardService(id), gamepadService(id), mouseService(id), lightService(id))
+		if cstr(m) == phoneModel {
+			services = append(services, surroundingServices(id)...)
+		}
 	}
 
 	services = append(services, batteryService(id))
@@ -884,6 +887,10 @@ func backlightService(node *regNode, id *ids) *regNode {
 		return 0
 	}
 	most, mid, least := fixed("LmaxProduct"), fixed("LmidProduct"), fixed("LminProduct")
+	userMax := fixed("user-accessible-max-nits")
+	if userMax == 0 {
+		userMax = most
+	}
 	level := func(min, max, v uint64) vDict {
 		return vDict{{"min", vNum(min)}, {"max", vNum(max)}, {"value", vNum(v)}}
 	}
@@ -895,7 +902,13 @@ func backlightService(node *regNode, id *ids) *regNode {
 			{"BrightnessMicroAmps", level(0, milli(fixed("calibratedMaxCurrent")), milli(fixed("calibratedMidCurrent")))}}},
 		{"backlight-calibration-parameters", vDict{{"lMaxProduct", vNum(most)}, {"lMidProduct", vNum(mid)},
 			{"lMinProduct", vNum(least)}, {"lMaxPanel", vNum(most)}, {"lMidPanel", vNum(mid)},
-			{"lMinPanel", vNum(least)}, {"milliAmps2NitsScaleFactor", vNum(1 << 16)}}}}, id)
+			{"lMinPanel", vNum(least)}, {"milliAmps2NitsScaleFactor", vNum(1 << 16)},
+			// iOS 16's CoreBrightness (DisplayCreateWithID) reads these too and takes each
+			// number without a check: a missing one ended backboardd. The scale factor is
+			// 1.0, so a current here is the nits it gives.
+			{"current-for-max-backlight", vNum(most)}, {"current-for-mid-backlight", vNum(mid)},
+			{"hardware-max-current-limit", vNum(most)}, {"digital-dimming-min-nits", vNum(least)},
+			{"user-accessible-max-nits", vNum(userMax)}}}}, id)
 }
 
 func batteryService(id *ids) *regNode {
@@ -985,6 +998,16 @@ func motionServices(id *ids) []*regNode {
 // events then carry the light's XYZ (Y in lux), which True Tone adapts the white point to.
 func lightService(id *ids) *regNode {
 	return hidService(id, "als", "ALS", 0xFF00, 0x04, vDict{{"ALSSensorType", vNum(9)}})
+}
+
+// The proximity sensor at the top of the screen and the barometer, on the pages and usages
+// backboardd and locationd look for. locationd reads the barometer's temperature, in hundredths
+// of a degree, from its service. The motion coprocessor there tells locationd of steps alone.
+func surroundingServices(id *ids) []*regNode {
+	return []*regNode{
+		hidService(id, "prox", "Proximity", 0xFF00, 0x08, vDict{{"Placement", vNum(1)}}),
+		hidService(id, "pressure", "Pressure", 0x20, 0x31, vDict{{"PRESSURE_TEMP", vNum(2500)}}),
+		hidService(id, "coprocessor", "Motion Coprocessor", 0xFF0C, 0x01, nil)}
 }
 
 // The ring/silent switch: a telephony device whose Ringer key (0x2E) is down at ring. At start
@@ -1160,7 +1183,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "21\n"
+const registryVersion = "24\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
@@ -1240,7 +1263,7 @@ func refreshRegistry(root, tree string) (bool, error) {
 		return false, fmt.Errorf("registry.bin is missing or invalid (%w) and no device tree is available", regErr)
 	}
 	switch string(stamp) {
-	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", "8\n", "9\n", "10\n", "11\n", "12\n", "13\n", "14\n", "15\n", "16\n", "17\n", "18\n", "19\n", "20\n":
+	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", "8\n", "9\n", "10\n", "11\n", "12\n", "13\n", "14\n", "15\n", "16\n", "17\n", "18\n", "19\n", "20\n", "21\n", "22\n", "23\n":
 		if err := migrateRegistry(root, dir); err != nil {
 			return true, err
 		}

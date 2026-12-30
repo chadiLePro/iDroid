@@ -26,6 +26,7 @@ struct Shared {
   std::atomic<bool> enabled{false};
   std::atomic<uint32_t> generation{0};
   Report report{};
+  Health health{-1, -1, -1, -1};
   int64_t full_charge = 0;  // mAh, or 0 until a report can estimate it
 };
 Shared* g_shared = nullptr;
@@ -127,6 +128,24 @@ bool current(Report* out, int64_t* full_charge) {
   if (g_shared->generation.load(std::memory_order_relaxed) == 0) return false;
   *out = g_shared->report;
   *full_charge = g_shared->full_charge;
+  return true;
+}
+
+void health(const Health& h) {
+  if (h.health < -1 || h.health > 100 || h.health == 0 || h.cycles < -1 || h.design < -1 || h.design > 100000 ||
+      h.charge_seconds < -1)
+    return;
+  shm::Hold hold(g_shared->lock);
+  g_shared->health = h;
+}
+
+bool details(Details* out) {
+  if (!g_shared) return false;
+  shm::Hold hold(g_shared->lock);
+  if (g_shared->generation.load(std::memory_order_relaxed) == 0) return false;
+  const Health& h = g_shared->health;
+  *out = {g_shared->report, h.health, h.design, h.charge_seconds, static_cast<int32_t>(g_shared->full_charge)};
+  if (out->report.cycles <= 0 && h.cycles > 0) out->report.cycles = h.cycles;
   return true;
 }
 

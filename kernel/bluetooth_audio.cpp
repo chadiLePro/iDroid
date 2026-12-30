@@ -34,6 +34,9 @@
 
 namespace idroid::bluetooth::audio {
 namespace {
+// iOS 16's library reads another version of the shared memory: its ring table is 16 bytes earlier,
+// and a packet's one buffer has 16-bit sizes. Everything else is as on 24B156.
+bool ios16 = false;
 using namespace idroid::gen;
 using trap::Sys;
 using trap::copy_in;
@@ -101,7 +104,7 @@ template <class T> void put(uint8_t* data, unsigned offset, T v) {
 // from the indices on access. The RX ring starts empty, TX has N-1 slots.
 void format(uint8_t* mem, unsigned ring) {
   const bool tx = ring == kTx;
-  const unsigned offsets = tx ? 368 : 384;
+  const unsigned offsets = (tx ? 368 : 384) - (ios16 ? 16 : 0);
   put(mem, offsets, uint64_t(ring));
   put(mem, offsets + 8, uint64_t(desc(ring)));
   put(mem, ring + 4, tx ? kSlots - 1 : 0u);
@@ -122,8 +125,9 @@ void format(uint8_t* mem, unsigned ring) {
     put(mem, md + 64, UINT32_MAX);
     put(mem, md + 68, i);
     put(mem, md + 72, UINT32_MAX);
-    put(mem, md + 76, kBuffer);
-    put(mem, md + 168, 0x00010001u);  // one buffer, one fragment
+    if (ios16) put(mem, md + 76, uint16_t(kBuffer));
+    else put(mem, md + 76, kBuffer);
+    put(mem, md + (ios16 ? 160 : 168), 0x00010001u);  // one buffer, one fragment
   }
 }
 
@@ -133,12 +137,13 @@ Sys Channel::describe(uint64_t info, uint32_t size) {
     uint64_t addr = 0;
     if (vm::map_anon(&addr, kSize, 0, 1, 3)) return Sys::fail(d::ENOMEM_);
     uint8_t layout[12288]{};
-    put(layout, 0, 19u);  // CSM_CURRENT_VERSION
+    const unsigned shift = ios16 ? 16 : 0;
+    put(layout, 0, ios16 ? 15u : 19u);  // CSM_CURRENT_VERSION
     put(layout, 4, 1u << 31);  // active
-    put(layout, 296, 1u);
-    put(layout, 300, 1u);
-    put(layout, 336, 2u);
-    put(layout, 340, 2u);
+    put(layout, 296 - shift, 1u);
+    put(layout, 300 - shift, 1u);
+    put(layout, 336 - shift, 2u);
+    put(layout, 340 - shift, 2u);
     format(layout, kTx);
     format(layout, kRx);
     if (!copy_out(addr, layout, sizeof layout)) {
@@ -169,6 +174,21 @@ Sys Channel::describe(uint64_t info, uint32_t size) {
   return copy_out(info, data, sizeof data) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
+// The offset and length of a packet's data, in its buffer's descriptor.
+bool get_bounds(uint64_t md, uint32_t bounds[2]) {
+  if (!ios16) return copy_in(bounds, md + 80, 8);
+  uint16_t half[2];  // length, offset
+  if (!copy_in(half, md + 78, sizeof half)) return false;
+  bounds[0] = half[1];
+  bounds[1] = half[0];
+  return true;
+}
+bool put_length(uint64_t md, uint32_t length) {
+  const uint32_t bounds[2] = {0, length};
+  const uint16_t half[2] = {uint16_t(length), 0};
+  return ios16 ? copy_out(md + 78, half, sizeof half) : copy_out(md + 80, bounds, sizeof bounds);
+}
+
 constexpr unsigned next(unsigned i) { return (i + 1) % kSlots; }
 
 // os_channel_set_slot_properties stores the byte count in the quantum
@@ -186,7 +206,7 @@ Sys Channel::sync(unsigned mode) {
     while (tx != head) {
       const uint64_t md = address + meta(kTx, tx);
       uint32_t length, bounds[2];
-      if (!copy_in(&length, md + 32, sizeof length) || !copy_in(bounds, md + 80, sizeof bounds)) {
+      if (!copy_in(&length, md + 32, sizeof length) || !get_bounds(md, bounds)) {
         err = d::EFAULT_;
         break;
       }
@@ -232,9 +252,9 @@ Sys Channel::sync(unsigned mode) {
         break;
       }
       const uint64_t md = address + meta(kRx, tail);
-      uint32_t length = static_cast<uint32_t>(n), bounds[] = {0, length};
+      uint32_t length = static_cast<uint32_t>(n);
       if (!copy_out(address + buffer(kRx, tail), packet, length) ||
-          !copy_out(md + 32, &length, 4) || !copy_out(md + 80, bounds, sizeof bounds)) {
+          !copy_out(md + 32, &length, 4) || !put_length(md, length)) {
         err = d::EFAULT_;
         break;
       }
@@ -354,7 +374,9 @@ Sys run(bool server, int n, const uint64_t* a, uint64_t& release) {
     if (!copy_in(reg, a[1], sizeof reg)) return Sys::fail(d::EFAULT_);
     // The daemon also requests a general-purpose pipe at startup.
     // Only the fixed, keyed A2DP layout is supported here.
-    if (reg[0] != 1 || reg[1] != 0x41f || reg[33] != 0 || reg[38] != 1 || reg[39] != 1 ||
+    // On iOS 16 that one names five attributes, and the A2DP pipe one more.
+    const bool fields = ios16 ? (reg[1] & 0x1f) == 0x1f && reg[1] != 0x1f : reg[1] == 0x41f;
+    if (reg[0] != 1 || !fields || reg[33] != 0 || reg[38] != 1 || reg[39] != 1 ||
         reg[40] != kSlots || reg[41] != kSlots || reg[42] != kBuffer)
       return Sys::fail(d::ENOTSUP_);
     if (controller >= 0) return Sys::fail(d::EBUSY_);
@@ -409,7 +431,10 @@ Sys run(bool server, int n, const uint64_t* a, uint64_t& release) {
 
 }  // namespace
 
-void init() { pipe = shm::make<Pipe>(); }
+void init(bool os16) {
+  ios16 = os16;
+  pipe = shm::make<Pipe>();
+}
 
 void reset_after_fork() {
   // Spawn file actions may close inherited descriptors. The child owns
@@ -424,7 +449,7 @@ void reset_after_fork() {
 }
 
 bool call(const char* path, int number, const uint64_t* args, Sys* result) {
-  if (!pipe || (!daemon(path) && strcmp(path, "/usr/libexec/audiomxd"))) return false;
+  if (!pipe || (!daemon(path) && strcmp(path, ios16 ? "/usr/sbin/mediaserverd" : "/usr/libexec/audiomxd"))) return false;
   uint64_t release = 0;
   {
     shm::Hold hold(pipe->lock);

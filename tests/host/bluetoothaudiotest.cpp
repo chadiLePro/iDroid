@@ -85,7 +85,10 @@ namespace audio = idroid::bluetooth::audio;
 namespace d = idroid::darwin;
 using Id = std::array<uint8_t, 16>;
 constexpr const char* server = "/usr/sbin/bluetoothd";
-constexpr const char* client = "/usr/libexec/audiomxd";
+// The same exchange with iOS 16's layout and audio server, in a process of its own.
+static bool ios16 = false;
+static const char* client = "/usr/libexec/audiomxd";
+static size_t rings_at(bool transmit) { return (transmit ? 368 : 384) - (ios16 ? 16 : 0); }
 
 static uint64_t ptr(void* p) { return reinterpret_cast<uint64_t>(p); }
 
@@ -133,7 +136,7 @@ static uint8_t* rings(const char* role, int fd) {
 }
 
 static void transfer(const char* role, int fd, uint8_t* mem, bool transmit, uint32_t tag) {
-  uint64_t base = get<uint64_t>(mem, transmit ? 368 : 384);
+  uint64_t base = get<uint64_t>(mem, rings_at(transmit));
   auto* ring = mem + base;
   unsigned head = get<unsigned>(ring, 0), slots = get<unsigned>(ring, 12);
   assert(slots == 8 && head < slots);
@@ -145,7 +148,8 @@ static void transfer(const char* role, int fd, uint8_t* mem, bool transmit, uint
     assert(head != get<unsigned>(ring, 4));
     put(buf, 0, tag);
     put(md, 32, 4u);
-    put(md, 84, 4u);
+    if (ios16) put(md, 78, uint16_t(4));
+    else put(md, 84, 4u);
   } else {
     pollfd p{fd, POLLIN, 0};
     assert(poll(&p, 1, 3000) == 1);
@@ -263,13 +267,18 @@ static Id round_trip(int controller, Id provider, Id previous, int pid) {
 }
 
 static void stage_tx(uint8_t* mem, unsigned slot, uint32_t len, uint32_t tag) {
-  auto* ring = mem + get<uint64_t>(mem, 368);
+  auto* ring = mem + get<uint64_t>(mem, rings_at(true));
   auto* desc = ring + get<uint64_t>(ring, 56);
   unsigned index = get<unsigned>(desc, 8 * slot);
   auto* md = ring + get<uint64_t>(ring, 48) + index * get<uint16_t>(ring, 24);
   auto* buf = ring + get<uint64_t>(ring, 32) + get<unsigned>(md, 68) * get<unsigned>(ring, 16);
   put(buf, 0, tag);
   put(md, 32, len);
+  if (ios16) {
+    put(md, 78, uint16_t(len));
+    put(md, 80, uint16_t(0));
+    return;
+  }
   put(md, 80, 0u);
   put(md, 84, len);
 }
@@ -312,7 +321,7 @@ static void check_partial_sync(int controller, Id provider, Id previous, int pid
     setsockopt(cfd, SOL_SOCKET, SO_SNDBUF, &small_buf, sizeof small_buf);
     uint8_t* cmem = rings(client, cfd);
     // Queue 2 TX slots: slot 0 valid, slot 1 invalid length -> partial TX must flush cursor.
-    auto* tx = cmem + get<uint64_t>(cmem, 368);
+    auto* tx = cmem + get<uint64_t>(cmem, rings_at(true));
     unsigned slots = get<unsigned>(tx, 12);
     unsigned head = get<unsigned>(tx, 0);
     assert(head == 0 && slots == 8);
@@ -365,7 +374,7 @@ static void check_partial_sync(int controller, Id provider, Id previous, int pid
       pollfd h{cfd, POLLHUP, 0};
       if (poll(&h, 1, 5) > 0 && (h.revents & POLLHUP)) break;
     }
-    auto* rx = cmem + get<uint64_t>(cmem, 384);
+    auto* rx = cmem + get<uint64_t>(cmem, rings_at(false));
     assert(invoke(client, B___channel_sync, cfd, 1) == -d::EPIPE_);
     assert(get<unsigned>(rx, 4) == 1u && get<unsigned>(rx, 8) == 0u);
     auto* rdesc = rx + get<uint64_t>(rx, 56);
@@ -384,7 +393,7 @@ static void check_partial_sync(int controller, Id provider, Id previous, int pid
   uint8_t step = 0;
   assert(read(gate[0], &step, 1) == 1);
   // Drain the first two packets and confirm slot 0 was not duplicated on retry.
-  auto* srx = smem + get<uint64_t>(smem, 384);
+  auto* srx = smem + get<uint64_t>(smem, rings_at(false));
   unsigned sslots = get<unsigned>(srx, 12);
   unsigned sread = 0;
   uint32_t expected[2] = {0x11111111u, 0x22222222u};
@@ -435,7 +444,7 @@ static void check_partial_sync(int controller, Id provider, Id previous, int pid
     put(srx, 0, rhead);
   }
   assert(drained == expected_sent);
-  auto* stx = smem + get<uint64_t>(smem, 368);
+  auto* stx = smem + get<uint64_t>(smem, rings_at(true));
   stage_tx(smem, 0, 4u, 0x33333333u);
   put(stx, 0, 1u);
   assert(invoke(server, B___channel_sync, sfd, 0) == 0);
@@ -446,6 +455,12 @@ static void check_partial_sync(int controller, Id provider, Id previous, int pid
 }
 
 int main() {
+  pid_t other = fork();
+  assert(other >= 0);
+  if (!other) {
+    ios16 = true;
+    client = "/usr/sbin/mediaserverd";
+  }
   rlimit was, now;
   assert(fileport::raise_open_files(was, now));
   shm::init();
@@ -455,7 +470,7 @@ int main() {
   uint64_t none[5]{};
   trap::Sys result;
   assert(!audio::call(server, B___nexus_open, none, &result));
-  audio::init();
+  audio::init(ios16);
   assert(!audio::call("/tmp/bluetoothd", B___nexus_open, none, &result));
   uint32_t init[4] = {1};
   trap::g_recorded_cloexec.clear();
@@ -470,6 +485,16 @@ int main() {
          trap::g_recorded_cloexec[0].flags == FD_CLOEXEC &&
          trap::g_recorded_cloexec[0].in_flight_depth > 0);
   uint32_t reg[64] = {1, 0x41f};
+  if (ios16) {  // the daemon's other pipe, which asks for one attribute less
+    reg[1] = 0x1f;
+    reg[38] = reg[39] = 1;
+    reg[40] = reg[41] = 8;
+    reg[42] = 2048;
+    Id none{};
+    assert(invoke(server, B___nexus_register, controller, ptr(reg), sizeof reg, ptr(&none), 16) == -d::ENOTSUP_);
+    reg[1] = 0x11f;
+    reg[42] = 0;
+  }
   reg[38] = reg[39] = 1;
   reg[40] = reg[41] = 8;
   Id provider{};
@@ -485,7 +510,11 @@ int main() {
   drop(controller);
   assert(invoke(server, B___nexus_register, controller, ptr(reg), sizeof reg, ptr(&provider), 16)
          == -d::EBADF_);
-  puts("bluetoothaudiotest: ok");
+  if (!ios16) {
+    int status = 0;
+    assert(waitpid(other, &status, 0) == other && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  }
+  puts(ios16 ? "bluetoothaudiotest, iOS 16: ok" : "bluetoothaudiotest: ok");
   fflush(stdout);
   _exit(0);
 }

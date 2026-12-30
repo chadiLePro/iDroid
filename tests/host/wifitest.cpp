@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "../../kernel/battery.h"
+#include "../../kernel/cellular.h"
 #include "../../kernel/darwin.h"
 #include "../../kernel/hostlink.h"
 #include "../../kernel/network_route.h"
@@ -977,9 +978,12 @@ void test_carplay() {
     uint32_t cursor = wifi::latest_command_seq();
     auto expect = [&](uint32_t op, const char* message) {
       wifi::Command cmd{};
-      uint32_t next;
-      check(wifi::next_command(cursor, &cmd, &next) && cmd.op == op &&
-            cmd.arg == pending.carplay_session, message);
+      uint32_t next = cursor;
+      bool found;
+      // (its off also goes to Android's own switch: test_power_command)
+      while ((found = wifi::next_command(next, &cmd, &next)) && cmd.op == wifi::kCmdPower) {
+      }
+      check(found && cmd.op == op && cmd.arg == pending.carplay_session, message);
       cursor = next;
     };
     wifi::report(pending);
@@ -1600,12 +1604,139 @@ void test_kev_socket_cloexec_and_fork() {
 
 }  // namespace
 
-int main() {
+// The user's switch in Settings goes to the app as well; what wifid sets by itself does not.
+void test_power_command() {
+  wifi::set_client_connected(true);
+  uint32_t state[6] = {1, 1, 1, 0, 0, 0}, cursor = 0;
+  wifi::Command cmd{};
+  auto asked = [&](uint32_t on) {
+    state[2] = on;
+    const uint32_t before = wifi::latest_command_seq();
+    a80211_set(19, state, sizeof state);
+    if (wifi::latest_command_seq() == before) return -1;
+    check(wifi::next_command(before, &cmd, &cursor) && cmd.op == wifi::kCmdPower, "a POWER command");
+    return static_cast<int>(cmd.arg);
+  };
+  wifi::Report radio = make_report("Home", wifi::kSecWpa2Psk, 2437, htonl(0xc0a80132u));
+  wifi::report(radio);
+  asked(1);
+  check(asked(1) == -1, "on while on asks Android for nothing");
+  check(asked(0) == 0, "off asks Android for off");
+  check(asked(0) == -1, "once");
+  check(asked(1) == 1, "back on before Android was off undoes it");
+  check(asked(0) == 0, "and off again");
+  radio.powered = radio.associated = 0;
+  wifi::report(radio);
+  check(asked(1) == 1, "straight after the guest's own off, on is the user's");
+  radio.powered = radio.associated = 1;
+  wifi::report(radio);
+  radio.powered = radio.associated = 0;
+  wifi::report(radio);
+  check(asked(1) == -1, "on straight after Android's off is wifid's own");
+  sleep(5);
+  check(asked(1) == 1, "later it is the user's");
+  radio.powered = radio.associated = 1;
+  wifi::report(radio);
+  check(asked(1) == -1, "and nothing once it is on");
+}
+
+// The Cellular page's switches in the guest, for Android's mobile data.
+void test_cellular_settings() {
+  using namespace cellular;
+  const uint32_t on = kSettingsKnown | kDataOn | kSupports5G | 4 << kRateShift;
+  uint32_t now = 0;
+  check(!set(Set::kData, 0) && !wait_settings(0, 1, &now), "nothing to change before the app tells");
+  settings(5);
+  check(!settings(), "not a record of the app's");
+  settings(on);
+  check(wait_settings(0, 1000, &now) && now == on, "the app's settings");
+  wifi::set_client_connected(false);
+  check(!set(Set::kData, 0) && settings() == on, "nobody to do it");
+  wifi::set_client_connected(true);
+  const uint32_t before = wifi::latest_command_seq();
+  check(set(Set::kData, 0) && settings() == (on & ~kDataOn), "off at once");
+  wifi::Command cmd{};
+  uint32_t cursor = 0;
+  check(wifi::next_command(before, &cmd, &cursor) && cmd.op == wifi::kCmdCellular && cmd.arg == 0x100, "Android is asked");
+  check(set(Set::kRoaming, 1) && set(Set::kRate, 3) && settings() == (kSettingsKnown | kRoamingOn | kSupports5G | 3 << kRateShift),
+        "roaming and 4G");
+  check(!set(Set::kRate, 2) && !set(Set::kData, 2) && !set(static_cast<Set>(9), 1), "no other values");
+  check(set(Set::kAirplane, 1) && (settings() & kAirplaneOn) && !set(Set::kAirplane, 2), "airplane mode on");
+  check(set(Set::kAirplane, 0) && !(settings() & kAirplaneOn), "and off");
+  const uint32_t low = wifi::latest_command_seq(), kept = settings();
+  check(set(Set::kLowPower, 1) && settings() == kept && !set(Set::kLowPower, 2), "Low Power Mode is no setting");
+  check(wifi::next_command(low, &cmd, &cursor) && cmd.arg == 0x501, "Android's battery saver is asked");
+  settings(on);
+  check(settings() == on, "what Android made of it counts");
+  settings(on & ~kSupports5G);
+  check(!set(Set::kRate, 4), "no 5G on a phone without");
+  Usage used{}, sent{{{1, 2}, {3, 4}}, {{5, 6}, {7, 8}}};
+  check(!usage(&used), "no counts before the app sends them");
+  usage(sent);
+  check(usage(&used) && !memcmp(&used, &sent, sizeof used), "the counts");
+}
+
+// The user picks another network in the guest's Settings.
+void test_join() {
+  const auto associate = [](const char* ssid, uint16_t auth, const char* key) {
+    uint8_t p[0x250] = {1};
+    const uint32_t sl = static_cast<uint32_t>(strlen(ssid)), kl = static_cast<uint32_t>(strlen(key)), cipher = 10;
+    memcpy(p + 8, &auth, 2);
+    memcpy(p + 0xc, &sl, 4);
+    memcpy(p + 0x10, ssid, sl);
+    memcpy(p + 0x3c, &kl, 4);
+    memcpy(p + 0x40, &cipher, 4);
+    memcpy(p + 0x48, key, kl);
+    const uint32_t before = wifi::latest_command_seq();
+    check(!a80211_set(20, p, sizeof p).err, "ASSOCIATE accepted");
+    return wifi::latest_command_seq() == before ? 0u : wifi::latest_command_seq();
+  };
+  const auto result = [] {
+    int32_t v = 0;
+    a80211_get(21, nullptr, 0, &v);
+    return v;
+  };
+  wifi::set_client_connected(false);
+  wifi::set_client_connected(true);
+  wifi::Report home = make_report("Home", wifi::kSecWpa2Psk, 2437, htonl(0xc0a80132u));
+  wifi::report(home);
+  check(!associate("Office", 8, "password1"), "wifid's own choice as it starts is not the user's");
+  sleep(31);
+  check(!associate("Home", 8, "password1"), "Android is already on this one");
+  const uint32_t seq = associate("Office", 8, "password1");
+  wifi::Join j{};
+  check(seq && wifi::take_join(seq, &j), "another one is asked for");
+  check(j.security == wifi::kSecWpa2Psk && j.ssid_len == 6 && !memcmp(j.ssid, "Office", 6) && j.key_len == 9 &&
+            !memcmp(j.key, "password1", 9), "with its name and password");
+  check(!wifi::take_join(seq, &j), "which are forgotten once sent");
+  wifi::report(home);
+  check(result() == 1, "still waiting");
+  home.join_failed = 1;
+  wifi::report(home);
+  check(result() == 2, "Android could not join it");
+  home.join_failed = 0;
+  const uint32_t first = associate("Cafe", 0, ""), second = associate("Office", 0x1000, "password1");
+  check(!wifi::take_join(first, &j) && wifi::take_join(second, &j) && j.security == wifi::kSecWpa3Sae, "the last one wins");
+  wifi::report(make_report("Office", wifi::kSecWpa3Sae, 5180, htonl(0xc0a80132u)));
+  check(result() == 1, "joined");
+  check(!associate("Corp", 0x8000, ""), "no company networks");
+  check(result() == 2, "and the guest is told");
+}
+
+// "power" runs that test alone: the others need what qemu-user lacks.
+int main(int argc, char** argv) {
   g_guest_mem = init_guest_mem();
   shm::init();
+  cellular::init();
   wifi::init();
   wifi::enable();
 
+  if (argc > 1 && !strcmp(argv[1], "power")) {
+    test_power_command();
+    test_cellular_settings();
+    test_join();
+    return g_failures != 0;
+  }
   test_socket_and_security();
   test_events_and_handover();
   test_scans_and_commands();
@@ -1615,6 +1746,9 @@ int main() {
   test_rssi_changed();
   test_idle_bssid_noise_suppressed();
   test_kev_socket_cloexec_and_fork();
+  test_power_command();
+  test_cellular_settings();
+  test_join();
 
   if (g_failures) {
     fprintf(stderr, "wifitest: %d failure(s)\n", g_failures);

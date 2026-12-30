@@ -17,20 +17,23 @@ import java.nio.file.Files;
  * phone.
  */
 enum Device {
-    PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "27.2.1", "24B156", null,
-            "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/"
-                    + "iPhone14,7_27.2.1_24B156_Restore.ipsw",
-            11435790353L,
-            new String[] {
-                    "Firmware/all_flash/DeviceTree.d27ap.im4p",
-                    "141-08824-252.dmg",
-                    "141-09773-235.dmg.aea",
-                    "141-10327-223.dmg.aea"
-            },
-            // The App cryptex (141-08824-252.dmg) inflates to 16777216 bytes.
-            new long[] {51588L, 8965061L, 2415919104L, 8388608000L},
-            new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
-            50_000_000_000L, 1170f / 2532f, 1170),
+    /**
+     * iPhone 14 on iOS 16.6.1 (20G81). Its images are plain UDIF disk images, not AEA archives,
+     * and the OS cryptex is deflated in the IPSW (FirmwareDownload inflates it after download).
+     * The URL is Apple's own (as AppleDB lists it): ranges must come straight from Apple's
+     * CDN, whose Content-Range must report the size below.
+     */
+    PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "16.6.1", "20G81", null,
+            "https://updates.cdn-apple.com/2023SummerFCS/fullrestores/042-44329/17C4DE84-C4BB-492B-AE32-AA9D84354BB7/"
+                    + "iPhone14,7_16.6.1_20G81_Restore.ipsw",
+            6767482449L,
+            new String[] {"Firmware/all_flash/DeviceTree.d27ap.im4p", "096-57613-084.dmg", "096-57564-083.dmg",
+                    "096-57494-082.dmg"},
+            // The App cryptex (096-57613-084.dmg) inflates to 10485760 bytes. The ZIP stores 49789 bytes for the tree (49769 inflated) and 1124023445 for the
+            // cryptex (2902458368 inflated). The System image is stored.
+            new long[] {49789L, 2391009L, 1124023445L, 5228526978L},
+            new long[] {5_228_526_978L, 2_902_458_368L, 10_000_000L, 10_000_000L, 300_000_000L},
+            40_000_000_000L, 1170f / 2532f, 1170),
     /** Vision Pro (N301AP). The single guest display is a 2x landscape viewport. */
     VISION("RealityDevice14,1", "Apple Vision Pro", "Apple Vision Pro", "visionOS", "27.2.1", "24N124", "vision",
             "https://updates.cdn-apple.com/2026FallFCS/6dde6100-c105-462d-81cc-99bdbd84de8b/"
@@ -245,6 +248,10 @@ enum Device {
 
     /** Resolve the same physical panel for the settings preview and both guest renderers. */
     static PhoneDisplay phoneDisplay(Context c, int points, int quality) {
+        // iOS 16's status bar and Control Center only know real iPhones' screens. At any other
+        // size the first falls back to a debug bar ("rdar:45025538") and the second to a
+        // 320 pt layout at the left edge; a 2x backing has no status bar either.
+        if (Gpu.cpuOnlySystem(c)) return PhoneDisplay.ios16();
         android.hardware.display.DisplayManager dm = c.getSystemService(android.hardware.display.DisplayManager.class);
         android.view.Display d = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY);
         android.view.Display.Mode mode = d == null ? null : d.getMode();

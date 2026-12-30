@@ -558,7 +558,7 @@ public final class AirDropProviderTest {
             // Valid file with umlauts, spaces, and uppercase extension.
             Uri valid = AirDropProvider.uri(photo);
             check("uri uses content scheme and airdrop authority",
-                    valid.toString().startsWith("content://dev.idroid.panel.airdrop/send-1-100-1/"));
+                    valid.toString().startsWith("content://dev.idroid.panel16.airdrop/send-1-100-1/"));
             check("mime resolves case-insensitively", "image/jpeg".equals(p.getType(valid)));
             check("mime falls back to octet-stream",
                     "application/octet-stream".equals(AirDropProvider.mime("archive.unknownext")));
@@ -591,7 +591,7 @@ public final class AirDropProviderTest {
             }
 
             // Invalid paths must be rejected by openFile and return null from query.
-            String auth = "content://dev.idroid.panel.airdrop";
+            String auth = "content://dev.idroid.panel16.airdrop";
             String[] badUris = {
                 auth,
                 auth + "/send-1-100-1",

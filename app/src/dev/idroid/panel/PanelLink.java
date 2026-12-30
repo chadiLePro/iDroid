@@ -489,6 +489,7 @@ final class PanelLink {
                 }
                 sendRinger();
                 sensors.seedHostOrientation();
+                sensors.connected();
                 keyboard.connected();
                 gamepad.connected(this);
                 LocationLink.attach(context, this);

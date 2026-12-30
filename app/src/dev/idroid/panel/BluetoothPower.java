@@ -14,7 +14,10 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
 
-/** iOS owns its Bluetooth switch. Android only authorizes access to the radio. */
+/**
+ * iOS owns its Bluetooth switch. Android only authorizes access to the radio. On iOS 16 the switch
+ * also moves the phone's own, where Shizuku lets it.
+ */
 final class BluetoothPower {
     static final int PERMISSION = 72, ENABLE = 73;
     private static final int WAIT_FOCUS = -1;
@@ -46,7 +49,7 @@ final class BluetoothPower {
         // until we have both a grant and focus. onStop always disconnects.
         if (pending != 0) return;
         if (foreground && link == null) {
-            link = BluetoothLink.open(activity, this::powerOn, this::reconcile, pairing);
+            link = BluetoothLink.open(activity, this::powerOn, this::powerOff, this::opened, this::reconcile, pairing);
             if (link == null) return;
             IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
             // The Bluetooth service can run outside the system UID.
@@ -89,6 +92,7 @@ final class BluetoothPower {
 
     private void off() {
         if (link != null) link.accessResult(false);
+        guestOff = SystemClock.elapsedRealtime();
         if (Device.current(activity) == Device.PHONE)
             Installer.quickAction(activity, (byte)'B');  // guest BluetoothManager only
     }
@@ -96,6 +100,42 @@ final class BluetoothPower {
     private void authorized() {
         pending = focused ? 0 : WAIT_FOCUS;
         if (focused && link != null) link.accessResult(true);
+    }
+
+    private static final long SETTLE_MS = 3000, OURS_MS = 15000;
+    private int controllers;
+    private long guestOff = -OURS_MS;
+
+    // iOS has a new controller: a stack that only started again did not turn Bluetooth off.
+    private void opened() { controllers++; }
+
+    /** iOS turned its Bluetooth off: the phone's goes off with it, unless iDroid itself had it do so. */
+    private void powerOff() {
+        if (SystemClock.elapsedRealtime() - guestOff < OURS_MS || !HomeReady.isSince(activity, 0)) return;
+        int seen = controllers, running = Kernel.generation();
+        activity.getWindow().getDecorView().postDelayed(() -> {
+            if (link == null || controllers != seen || Kernel.generation() != running) return;
+            BluetoothAdapter adapter = BluetoothLink.adapter(activity);
+            if (adapter != null && adapter.isEnabled())
+                HostPrivilege.switchBluetooth(activity.getApplicationContext(), false, done -> { });
+        }, SETTLE_MS);
+    }
+
+    private void askAndroid() {
+        // Only Android's own confirmation can turn on the phone's radio.
+        activity.startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), ENABLE);
+    }
+
+    /** With Shizuku the phone's radio follows iOS's switch at once. Without, Android asks its user. */
+    private void enableRadio() {
+        pending = ENABLE;
+        if (!HostPrivilege.isAvailable()) { askAndroid(); return; }
+        HostPrivilege.switchBluetooth(activity.getApplicationContext(), true, done -> activity.runOnUiThread(() -> {
+            if (pending != ENABLE) return;
+            if (done) enableResult(true);
+            else if (activity.isFinishing() || activity.isDestroyed()) finish(ENABLE);
+            else askAndroid();
+        }));
     }
 
     // Called only for a new guest controller following foreground input.
@@ -115,9 +155,7 @@ final class BluetoothPower {
             }
             BluetoothAdapter adapter = BluetoothLink.adapter(activity);
             if (adapter != null && adapter.getState() == BluetoothAdapter.STATE_OFF) {
-                // Only Android's own confirmation can turn on the phone's radio.
-                pending = ENABLE;
-                activity.startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), ENABLE);
+                enableRadio();
                 return;
             }
             if (BluetoothLink.scanner(activity) != null) {

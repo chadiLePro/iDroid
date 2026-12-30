@@ -357,14 +357,26 @@ Sys open_bridge(int flags, const char* name, uint8_t stream, unsigned decoder = 
   return host(fd);
 }
 
+// The daemon that captures: iOS 16 has no cameracaptured, its mediaserverd does it.
+bool captures_camera() {
+  return !strcmp(g_exe_path, "/usr/libexec/cameracaptured") ||
+         (identity::os_major() < 17 && identity::phone() && !strcmp(g_exe_path, "/usr/sbin/mediaserverd"));
+}
+
+// The system's audio server on iPhone, iPad and TV: audiomxd, before iOS 17 mediaserverd.
+bool serves_audio() {
+  return !strcmp(g_exe_path, "/usr/libexec/audiomxd") ||
+         (identity::os_major() < 17 && identity::phone() && !strcmp(g_exe_path, "/usr/sbin/mediaserverd"));
+}
+
 Sys open_camera(int flags, uint8_t stream) {
-  if (strcmp(g_exe_path, "/usr/libexec/cameracaptured") || (flags & O_ACCMODE) != O_RDWR)
+  if (!captures_camera() || (flags & O_ACCMODE) != O_RDWR)
     return Sys::fail(d::EACCES_);
   return open_bridge(flags, "camera.sock", stream);
 }
 
 Sys open_camera_zoom(int flags) {
-  bool allowed = !strcmp(g_exe_path, "/usr/libexec/cameracaptured") ||
+  bool allowed = captures_camera() ||
                  std::string_view(g_exe_path).ends_with("/Camera.app/Camera");
   if (!allowed || (flags & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EACCES_);
   return open_bridge(flags, "camera.sock", 10);
@@ -384,12 +396,26 @@ bool carplay_encoder_allowed() {
   return identity::phone() && !strcmp(g_exe_path, "/usr/libexec/airplayd");
 }
 
+// Says in the log how a device of the phone opened, the first times and when the answer changes:
+// the microphone is tried twice a second while there is none.
+Sys told_open(const char* device, Sys r) {
+  if (identity::os_major() >= 17) return r;
+  static std::atomic<int> lines{0};
+  static std::atomic<uint64_t> last{0};
+  uint64_t now = 14695981039346656037u;
+  for (const char* c = device; *c; ++c) now = (now ^ static_cast<uint8_t>(*c)) * 1099511628211u;
+  now = now * 2 + (r.err ? 1 : 0);
+  if (last.exchange(now) != now && lines.fetch_add(1) < 200)
+    logf("ikernel: %s opens %s: %s %d", g_exe_path, device, r.err ? "error" : "fd", r.err ? r.err : static_cast<int>(r.v0));
+  return r;
+}
+
 // The actuator (guest/audio): the waveform of iOS's haptics, to the app that has a motor to
 // play it on. The app listens while it is on the screen, and the driver opens this each time
 // iOS starts the actuator: with no app there the haptics go nowhere. Each write is one IO
 // cycle of 16-bit samples, 48000 a second in one channel, taken whole or not at all.
 Sys open_haptic(int flags) {
-  if (strcmp(g_exe_path, "/usr/libexec/audiomxd") || (flags & O_ACCMODE) != O_WRONLY)
+  if (!serves_audio() || (flags & O_ACCMODE) != O_WRONLY)
     return Sys::fail(d::EACCES_);
   sockaddr_un address{};
   address.sun_family = AF_UNIX;
@@ -421,7 +447,7 @@ Sys open_haptic(int flags) {
 Sys open_microphone(int dflags, bool demand) {
   // Keep a reader on the demand pipe even when the panel loses focus. PCM is read-only.
   const int mode = demand ? d::O_RDWR_ : d::O_RDONLY_;
-  if (!identity::phone() || strcmp(g_exe_path, "/usr/libexec/audiomxd") ||
+  if (!identity::phone() || !serves_audio() ||
       dflags != (mode | d::O_NONBLOCK_ | d::O_CLOEXEC_))
     return Sys::fail(d::EACCES_);
   char fifo[path::kMax];
@@ -1117,13 +1143,13 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
   }
   if (!strcmp(host_path, "/dev/idroid-camera-encoder")) return open_camera(lflags, 8);
   if (!strcmp(host_path, "/dev/idroid-screen-encoder")) return open_screen_encoder(lflags);
-  if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
-  if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
-  if (!strcmp(host_path, "/dev/idroid-camera-ultrawide-stream")) return open_camera(lflags, 6);
+  if (!strcmp(host_path, "/dev/idroid-camera-stream")) return told_open(host_path, open_camera(lflags, 5));
+  if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return told_open(host_path, open_camera(lflags, 7));
+  if (!strcmp(host_path, "/dev/idroid-camera-ultrawide-stream")) return told_open(host_path, open_camera(lflags, 6));
   if (!strcmp(host_path, "/dev/idroid-camera-zoom")) return open_camera_zoom(lflags);
-  if (!strcmp(host_path, "/dev/idroid-haptic")) return open_haptic(lflags);
-  if (!strcmp(host_path, "/dev/idroid-mic-pcm")) return open_microphone(dflags, false);
-  if (!strcmp(host_path, "/dev/idroid-mic-demand")) return open_microphone(dflags, true);
+  if (!strcmp(host_path, "/dev/idroid-haptic")) return told_open(host_path, open_haptic(lflags));
+  if (!strcmp(host_path, "/dev/idroid-mic-pcm")) return told_open(host_path, open_microphone(dflags, false));
+  if (!strcmp(host_path, "/dev/idroid-mic-demand")) return told_open(host_path, open_microphone(dflags, true));
   if (!strcmp(host_path, hostlink::kAudioDevice)) {
     // The speaker is the audio server's alone: the volume link's owner is whoever holds it,
     // so nothing else may hold it first. On macOS 15+, CoreAudio hosts third-party HAL plug-ins
@@ -1134,9 +1160,9 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
         "com.apple.audio.Core-Audio-Driver-Service.helper";
     bool allowed = identity::mac()
                        ? (!strcmp(g_exe_path, "/usr/sbin/coreaudiod") || !strcmp(g_exe_path, kMacDriverHelper))
-                       : !strcmp(g_exe_path, "/usr/libexec/audiomxd");
+                       : serves_audio();
     if (!allowed) return Sys::fail(d::EPERM_);
-    return host(hostlink::audio_open(lflags & O_CLOEXEC));
+    return told_open(host_path, host(hostlink::audio_open(lflags & O_CLOEXEC)));
   }
   if (!strcmp(host_path, hostlink::kVolumeDevice)) return host(hostlink::volume_open(lflags & O_CLOEXEC));
   if (!strcmp(host_path, "/dev/fsevents")) {
@@ -2481,6 +2507,51 @@ uint32_t* cv_useq(uint64_t cv) {
   uint64_t u_addr = cv + (((bits >> 29) & 1) ? 24 : 32);
   if ((u_addr & 3) || !vm::range_in_guest(u_addr, 4)) return nullptr;
   return reinterpret_cast<uint32_t*>(u_addr);
+}
+
+// What of a guest's stderr comes to the kernel log: an exception, and where the process
+// is a store one, a line that tells of a failure (at most 1500 of them per process, 3000 with `--log missing`).
+bool stderr_worth_logging(const void* buf, size_t len) {
+  if (memmem(buf, len, "xception", 8) || memmem(buf, len, "call stack", 10)) return true;
+  if (!proc::g_stderr_errors) return false;
+  // The steps of an IPA's installation on iOS 16, and what LaunchServices makes of its app: not
+  // of Apple's, which a rebuild of its database goes through one by one.
+  if (identity::os_major() < 17 && identity::phone()) {
+    static const bool installer = !strcmp(g_exe_path, "/usr/libexec/idroid-daemon");
+    static const bool apps = !strcmp(g_exe_path, "/usr/libexec/lsd") || !strcmp(g_exe_path, "/usr/libexec/installd");
+    static std::atomic<int> told{0};
+    // The daemon's own lines have no category.
+    static const bool cellular = !strcmp(g_exe_path, "/usr/libexec/idroid-cellular") ||
+                                 !strcmp(g_exe_path, "/usr/libexec/idroid-commcenter");
+    if (cellular) return told.fetch_add(1) < 50;
+    // Why Fitness and Health show no numbers.
+    static const std::string_view exe = g_exe_path;
+    static const bool health = exe.ends_with("/healthd") || exe.ends_with("/Fitness") || exe.ends_with("/Health");
+    if (health) {
+      // The other collectors and queries are over a thousand lines at each start.
+      for (const char* w : {"HDPedometerDataCollector", "StepCount", "ctivity summar", "activitySummary", "pedometer"})
+        if (memmem(buf, len, w, strlen(w))) return told.fetch_add(1) < 600;
+      return false;
+    }
+    if (installer) return !memmem(buf, len, "] [", 3) && !memmem(buf, len, "IAP", 3) && told.fetch_add(1) < 1500;
+    if (apps) {
+      for (const char* w : {"com.apple.", "/Applications/", "[unspecified]", "[query]", "[xpc]", "fast-path", "chip ID",
+                            "iTunes metadata", "matching arch"})
+        if (memmem(buf, len, w, strlen(w))) return false;
+      return told.fetch_add(1) < 1500;
+    }
+  }
+  // What a connection goes through is many lines: they would use up the room of the answers.
+  if (!log_on(Log::kMissing))
+    for (const char* w : {"nw_", "boringssl", "[connection]", "[quic]", "CoreData", "engagement"})
+      if (memmem(buf, len, w, strlen(w))) return false;
+  static std::atomic<int> lines{0};
+  static constexpr const char* kWords[] = {"rror", "ail", "annot", "nable", "onnect", "denied", "nvalid",
+                                           "bag", "Bag", "storefront", "timed out", "refus", "trust", "certif",
+                                           "HTTP", "status"};
+  for (const char* w : kWords)
+    if (memmem(buf, len, w, strlen(w))) return lines.fetch_add(1) < (log_on(Log::kMissing) ? 3000 : 1500);
+  return false;
 }
 
 Sys psynch_mutexdrop(uint64_t m);
@@ -4022,7 +4093,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
                        : send(fd, buf, len, MSG_NOSIGNAL);
           },
           [len](size_t written) { return written < len; });
-      if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2) && len > 0) {
+      if (!guarded && fd == 2 && proc::g_stderr_to_log && r >= 0 && stderr_worth_logging(buf, len)) {
+        logf("[pid %d stderr] %.*s", proc::self_pid(), static_cast<int>(len > 4000 ? 4000 : len),
+             static_cast<char*>(buf));
+      } else if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2) && len > 0) {
         // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
         char t[900];
         size_t m = len > sizeof t ? sizeof t : len;
@@ -4126,6 +4200,20 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           t[m] = 0;
           logf("  writev fd %d: %s", fd, t);
         }
+      }
+      if (!guarded && fd == 2 && proc::g_stderr_errors && vm::range_in_guest(args[0], count * sizeof(iovec))) {
+        char t[2048];
+        size_t m = 0;
+        for (int k = 0; k < count && m < sizeof t; ++k) {
+          uint64_t base = reinterpret_cast<uint64_t>(iovs[k].iov_base);
+          size_t take = std::min(iovs[k].iov_len, sizeof t - m);
+          if (take && vm::range_in_guest(base, take)) {
+            memcpy(t + m, iovs[k].iov_base, take);
+            m += take;
+          }
+        }
+        if (stderr_worth_logging(t, m))
+          logf("[pid %d stderr] %.*s", proc::self_pid(), static_cast<int>(m), t);
       }
       if (dgram) return net_dgram_write(fd, iovs, count);
       if (net_tcp_unconnected(fd)) return Sys::fail(d::err(ENOTCONN));

@@ -47,7 +47,7 @@ struct Report {
   uint8_t ssid[32];     // UTF-8 SSID bytes
   uint8_t bssid[6];     // AP MAC address
   uint8_t security;     // Security enum value (0 = unknown)
-  uint8_t reserved0;    // padding for 4-byte alignment
+  uint8_t join_failed;  // 1: Android could not join the network of the last kCmdJoin
   uint32_t carplay_peer;     // negotiated IPv4 peer, zero outside a CarPlay session
   uint32_t carplay_session;  // request generation, little endian. Zero peer while awaiting IPv4.
 };
@@ -90,7 +90,32 @@ enum CommandOp : uint32_t {
   kCmdScan = 1,
   kCmdLeaveCarPlay = 2,
   kCmdApproveCarPlay = 3,
+  kCmdPower = 4,  // arg: whether the guest wants Android's Wi-Fi on
+  kCmdJoin = 5,   // a Join follows the command
+  kCmdCellular = 6,  // arg: cellular::Set << 8 | value, for Android's mobile data
 };
+
+// The network the guest's user picked. Never logged; ikernel forgets it once it is sent.
+struct Join {
+  uint8_t security;  // Security: kSecOpen, kSecWpa2Psk or kSecWpa3Sae
+  uint8_t ssid_len;  // 1..32
+  uint8_t key_len;   // 0..64: the password, or 64 hex digits of the key made from it
+  uint8_t reserved;
+  uint8_t ssid[32];
+  uint8_t key[64];
+};
+static_assert(sizeof(Join) == 100);
+
+// Clears what must not stay in memory; a compiler does not leave it out as it may a memset.
+inline void wipe(void* p, size_t n) {
+  for (auto* b = static_cast<volatile uint8_t*>(p); n; --n) *b++ = 0;
+}
+
+// Sends kCmdCellular. False while the app is not connected.
+bool ask_cellular(uint32_t arg);
+
+// The Join of command `seq`, once: false when a later one replaced it.
+bool take_join(uint32_t seq, Join* out);
 
 // Fixed-size server-to-client control command sent over --wifi-socket.
 struct Command {

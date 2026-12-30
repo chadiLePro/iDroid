@@ -18,6 +18,7 @@
 
 #include "amfi.h"
 #include "bluetooth.h"
+#include "battery.h"
 #include "cellular.h"
 #include "commpage.h"
 #include "cpu_topo.h"
@@ -150,7 +151,17 @@ const Entry* by_hw_optional_name(const char* n, size_t len) {
 
 const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
-    {"kern.osrelease", {1, 2}, [] { return str("27.2.0"); }},
+    {"kern.osrelease", {1, 2}, [] {
+       // The release in kern.version ("Darwin Kernel Version 22.6.0: ..."): 27.2.0 on macOS.
+       if (loader::is_macos()) return str("27.2.0");
+       static char rel[16];
+       const char* v = strstr(identity::get().kern_version, "Version ");
+       if (!v) return str("27.2.0");
+       v += 8;
+       size_t n = strcspn(v, ":");
+       snprintf(rel, sizeof rel, "%.*s", static_cast<int>(n < sizeof rel ? n : sizeof rel - 1), v);
+       return str(rel);
+     }},
     {"kern.osrevision", {1, 3}, [] { return i32(199506); }},
     {"kern.version", {1, 4}, [] { return str(loader::is_macos()
         ? "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8103"
@@ -420,12 +431,18 @@ constexpr int kDynBase = 0x2000;  // OIDs {kDynBase + index} for these
 constexpr char kIfCountName[] = "net.link.generic.system.ifcount";
 constexpr int kIfCountOid[] = {4, 18, 0, 1, 1};  // Darwin net/if_mib.h
 constexpr int kLocationDemandOid = 0x1ff7;  // net.idroid.location.demand (bypassing g_dyn)
+constexpr int kCellularSettingsOid = 0x1fe0;  // net.idroid.cellular.settings, the same way
+constexpr int kCellularUsageOid = 0x1fe1;     // net.idroid.cellular.usage, the same way
+constexpr int kBatteryOid = 0x1fe2;       // net.idroid.battery, the same way
 constexpr int kCellularOid = 0x1ff8;      // net.idroid.cellular (bypassing g_dyn)
 constexpr int kLocationWaitOid = 0x1ff9;  // net.idroid.location.wait (futex wait, bypassing g_dyn)
 constexpr int kLocationOid = 0x1ffd;      // net.idroid.location (bypassing g_dyn)
 constexpr int kResolve4Oid = 0x1fff;  // net.idroid.resolve4 (bypassing g_dyn)
 constexpr int kProcCpuType = 0x1ffe;  // sysctl.proc_cputype, optionally followed by a guest PID
+constexpr char kBatteryName[] = "net.idroid.battery";
 constexpr char kCellularName[] = "net.idroid.cellular";
+constexpr char kCellularUsageName[] = "net.idroid.cellular.usage";
+constexpr char kCellularSettingsName[] = "net.idroid.cellular.settings";
 constexpr char kProcCpuTypeName[] = "sysctl.proc_cputype";
 constexpr char kResolve4Name[] = "net.idroid.resolve4";
 constexpr char kGradeCpuTypeName[] = "kern.grade_cputype";
@@ -480,7 +497,7 @@ constexpr int kMotionOid = 0x1ffb;
 // others' too (net.idroid.dns4's took kern.grade_cputype's, and apps on an arm64e_x1 firmware all
 // "needed to be updated").
 constexpr bool distinct_oids() {
-  constexpr int oids[] = {kCellularOid, kLocationDemandOid, kLocationWaitOid, kLocationOid,
+  constexpr int oids[] = {kBatteryOid, kCellularUsageOid, kCellularSettingsOid, kCellularOid, kLocationDemandOid, kLocationWaitOid, kLocationOid,
                           kResolve4Oid, kProcCpuType,       kGradeCpuType,    kDns4Oid,
                           kMotionOid};
   for (size_t i = 0; i < sizeof(oids) / sizeof(oids[0]); ++i)
@@ -537,6 +554,56 @@ Sys cellular_value(const uint64_t* a) {
   if (size != sizeof v) return Sys::fail(d::EINVAL_);
   if (!cellular::wait(seen, 60000, &v.report, &v.generation)) return Sys::fail(d::EAGAIN_);
   return copy_out(a[2], &v, sizeof v) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
+// net.idroid.cellular.settings: the phone's mobile data (kernel/cellular.h) for idroid-commcenter, on
+// an iPhone and for root only. The old value is the settings, u32. A new value is two u32: 0 and the
+// settings the caller has, to wait up to a minute for others (then EAGAIN), or a cellular::Set and
+// its value (EINVAL where it cannot be).
+Sys cellular_settings(const uint64_t* a) {
+  if (!identity::phone()) return Sys::fail(d::ENOENT_);
+  if (proc::cred().euid != 0) return Sys::fail(d::EPERM_);
+  uint32_t now = cellular::settings();
+  uint32_t order[2];
+  uint64_t size = 0;
+  if (!copy_in(&size, a[3], sizeof size)) return Sys::fail(d::EFAULT_);
+  if (size != sizeof now) return Sys::fail(d::EINVAL_);
+  if (a[4]) {
+    if (a[5] != sizeof order) return Sys::fail(d::EINVAL_);
+    if (!copy_in(order, a[4], sizeof order)) return Sys::fail(d::EFAULT_);
+    if (order[0] == 0) {
+      if (!cellular::wait_settings(order[1], 60000, &now)) return Sys::fail(d::EAGAIN_);
+    } else {
+      if (!cellular::set(static_cast<cellular::Set>(order[0]), order[1])) return Sys::fail(d::EINVAL_);
+      now = cellular::settings();
+    }
+  }
+  return copy_out(a[2], &now, sizeof now) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
+// net.idroid.cellular.usage: cellular::Usage, for the same reader. ENOENT before the app has sent it.
+Sys cellular_usage(const uint64_t* a) {
+  if (!identity::phone()) return Sys::fail(d::ENOENT_);
+  if (proc::cred().euid != 0) return Sys::fail(d::EPERM_);
+  cellular::Usage usage;
+  uint64_t size = 0;
+  if (!copy_in(&size, a[3], sizeof size)) return Sys::fail(d::EFAULT_);
+  if (size != sizeof usage || a[4]) return Sys::fail(d::EINVAL_);
+  if (!cellular::usage(&usage)) return Sys::fail(d::ENOENT_);
+  return copy_out(a[2], &usage, sizeof usage) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
+// net.idroid.battery: battery::Details, for iOS's Settings (guest/panel/Battery16.c) and root.
+Sys battery_value(const uint64_t* a) {
+  if (!identity::phone()) return Sys::fail(d::ENOENT_);
+  if (proc::cred().euid != 0 && strcmp(g_exe_path, "/Applications/Preferences.app/Preferences"))
+    return Sys::fail(d::EPERM_);
+  battery::Details details;
+  uint64_t size = 0;
+  if (!copy_in(&size, a[3], sizeof size)) return Sys::fail(d::EFAULT_);
+  if (size != sizeof details || a[4]) return Sys::fail(d::EINVAL_);
+  if (!battery::details(&details)) return Sys::fail(d::ENOENT_);
+  return copy_out(a[2], &details, sizeof details) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
 constexpr char kLocationName[] = "net.idroid.location";
@@ -932,6 +999,12 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
       return reply_oid(&kMotionOid, sizeof kMotionOid);
     if (nl == sizeof(kCellularName) - 1 && !memcmp(nm, kCellularName, nl))
       return reply_oid(&kCellularOid, sizeof kCellularOid);
+    if (nl == sizeof(kBatteryName) - 1 && !memcmp(nm, kBatteryName, nl))
+      return reply_oid(&kBatteryOid, sizeof kBatteryOid);
+    if (nl == sizeof(kCellularUsageName) - 1 && !memcmp(nm, kCellularUsageName, nl))
+      return reply_oid(&kCellularUsageOid, sizeof kCellularUsageOid);
+    if (nl == sizeof(kCellularSettingsName) - 1 && !memcmp(nm, kCellularSettingsName, nl))
+      return reply_oid(&kCellularSettingsOid, sizeof kCellularSettingsOid);
     if (nl == sizeof(kLocationName) - 1 && !memcmp(nm, kLocationName, nl)) {
       int oid = kLocationOid;
       return reply_oid(&oid, sizeof oid);
@@ -982,6 +1055,9 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
     return read_proc_cputype(n == 2 ? name[1] : proc::self_pid(), a[2], a[3], a[4]);
   if (n == 1 && name[0] == kMotionOid) return motion_value(a);
   if (n == 1 && name[0] == kCellularOid) return cellular_value(a);
+  if (n == 1 && name[0] == kBatteryOid) return battery_value(a);
+  if (n == 1 && name[0] == kCellularUsageOid) return cellular_usage(a);
+  if (n == 1 && name[0] == kCellularSettingsOid) return cellular_settings(a);
   if (n == 1 && name[0] == kLocationOid) return location_value(a, false, c.th);
   if (n == 1 && name[0] == kLocationWaitOid) return location_value(a, true, c.th);
   if (n == 1 && name[0] == kLocationDemandOid) return location_demand(a);
@@ -1038,6 +1114,9 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
     return read_proc_cputype(proc::self_pid(), a[2], a[3], a[4]);
   if (a[1] == sizeof(kMotionName) - 1 && !memcmp(nm, kMotionName, a[1])) return motion_value(a);
   if (a[1] == sizeof(kCellularName) - 1 && !memcmp(nm, kCellularName, a[1])) return cellular_value(a);
+  if (a[1] == sizeof(kBatteryName) - 1 && !memcmp(nm, kBatteryName, a[1])) return battery_value(a);
+  if (a[1] == sizeof(kCellularUsageName) - 1 && !memcmp(nm, kCellularUsageName, a[1])) return cellular_usage(a);
+  if (a[1] == sizeof(kCellularSettingsName) - 1 && !memcmp(nm, kCellularSettingsName, a[1])) return cellular_settings(a);
   if (a[1] == sizeof(kLocationName) - 1 && !memcmp(nm, kLocationName, a[1]))
     return location_value(a, false, c.th);
   if (a[1] == sizeof(kLocationWaitName) - 1 && !memcmp(nm, kLocationWaitName, a[1]))

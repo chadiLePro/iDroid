@@ -71,6 +71,12 @@ func main() {
 		err = cacheCmd(os.Args[2:])
 	case "camera":
 		err = cameraCmd(os.Args[2:])
+	case "settle-installs":
+		if len(os.Args) != 3 {
+			err = fmt.Errorf("settle-installs needs ROOT")
+		} else {
+			err = settleInstalls(os.Args[2])
+		}
 	case "registry":
 		err = registryCmd(os.Args[2:])
 	case "data":

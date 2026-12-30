@@ -90,23 +90,36 @@ final class GuestFiles {
         if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
         copyCached(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
-        deleteRetiredDaemons(root, "idroid-installd", "idroid-dns", "idroid-location", "idroid-cellular");
+        deleteRetiredDaemons(root, "idroid-installd", "idroid-dns", "idroid-location");
+        // iOS 16's status bar is not the one idroid-daemon publishes to: it has a daemon of its own.
+        if (device == Device.PHONE && Gpu.cpuOnlySystem(c))
+            copyCached(c, "assets/daemons-ios16/", new File(root, "usr/libexec"));
+        else deleteRetiredDaemons(root, "idroid-cellular", "idroid-commcenter", "idroid-parallax16.dylib",
+                "idroid-battery16.dylib");
         if (device == Device.PHONE) {
             // SpringBoard keeps previously published status bar overrides over a restart;
             // idroid-daemon republishes fresh data when cellular is enabled, and clearing
             // here ensures turning cellular off removes stale overrides.
             new File(root, "private/var/mobile/Library/SpringBoard/StatusBarOverrides.archive").delete();
         }
-        copyCached(c, "assets/hooks-ios/", new File(root, "usr/lib"));
+        // The package hooks, the mirroring encoder (whose cache patch is iOS 27's) and the
+        // controller plug-in are written to iOS 27: iOS 16 goes without them.
+        boolean ios16 = Gpu.cpuOnlySystem(c);
+        if (ios16) {
+            for (String hook : new String[] {"launchdhook-idroid.dylib", "SystemHook-idroid.dylib"})
+                new File(root, "usr/lib/" + hook).delete();
+        } else {
+            copyCached(c, "assets/hooks-ios/", new File(root, "usr/lib"));
+        }
         // The HEVC (screen mirroring) and ftvc (mirroring, CarPlay) encoders in H264H7.videoencoder.
         // The cache patch mirroring needs is the phone's (tools/fwprep/cache.go).
-        int videoEncoders = device == Device.PHONE
+        int videoEncoders = device == Device.PHONE && !ios16
                 ? copyCached(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders")) : 0;
         if (CarPlay.enabled(c) && videoEncoders == 0) {
             Log.w(TAG, "CarPlay disabled for this boot: the display encoder could not be installed");
             CarPlay.stop();
         }
-        copyCached(c, "assets/gamepad/", new File(root, "System/Library/HIDPlugins/ServiceFilters"));
+        if (!ios16) copyCached(c, "assets/gamepad/", new File(root, "System/Library/HIDPlugins/ServiceFilters"));
         appCryptex(c, root, device);
         // Package LaunchDaemons are now managed dynamically at runtime by idroid-daemon;
         // fwprep job still cleans up any legacy synthetic entries from older boots.
@@ -118,9 +131,31 @@ final class GuestFiles {
             CarPlay.stop();
         }
         shallowFramebuffer(root);
+        if (device == Device.PHONE && device.version.startsWith("16.")) clearAccessibilityPrefs(root);
+        if (device == Device.PHONE && device.version.startsWith("16.")) wallpapers(c, root);
         timeZone(root, device);
         registry(c, root);
+        if (ios16) settleInstalls(c, root);
         if (enableCamera) camera(c, root);
+    }
+
+    // What a restart left of an IPA's installation, undone before iOS starts and not while it does.
+    private static void settleInstalls(Context c, File root) {
+        try {
+            Process p = new ProcessBuilder(Pin.wrap(new File(c.getApplicationInfo().nativeLibraryDir,
+                    "libfwprep.so").getPath(), "settle-installs", root.getPath())).redirectErrorStream(true)
+                    .redirectOutput(new File(c.getFilesDir(), "fwprep-installs.log")).start();
+            if (!BootWait.exited(p, 30)) {
+                p.destroyForcibly();
+                Log.w(TAG, "Unfinished installations: timed out");
+            } else if (p.exitValue() != 0) {
+                Log.w(TAG, "Unfinished installations: exit " + p.exitValue());
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "Unfinished installations", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
@@ -376,14 +411,54 @@ final class GuestFiles {
                     root, new File(staging, "ISP.mediacapture"), new File(c.getFilesDir(), "camera-capabilities.json"),
                     lenses, MicLink.available(c));
             if (camera == null) return;
+            if (Gpu.cpuOnlySystem(c)) camera.command().add("-sound-routes");
             Process p = camera.redirectErrorStream(true)
                     .redirectOutput(new File(c.getFilesDir(), "fwprep-camera.log")).start();
             if (!BootWait.exited(p, 30)) {
                 p.destroyForcibly();
                 Log.w(TAG, "Camera preparation timed out");
-            } else if (p.exitValue() != 0) Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
+            } else if (p.exitValue() != 0) {
+                Log.w(TAG, "Camera preparation failed: " + new String(java.nio.file.Files.readAllBytes(
+                        new File(c.getFilesDir(), "fwprep-camera.log").toPath()), java.nio.charset.StandardCharsets.UTF_8).trim());
+            } else Log.i(TAG, "Camera prepared: " + lenses);
         } catch (IOException | SecurityException e) {
             Log.w(TAG, "Cannot prepare camera", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * iOS 16's software HEVC decoder does not give a HEIC's alpha, so its layered wallpapers
+     * (iOS 16's own, the clownfish) come out without most of their layers. tools/heicpng writes
+     * those pictures as PNG in the installed system, once; the originals stay in
+     * files/wallpaper-heic. The previews PosterBoard took without the layers are taken again.
+     */
+    private static void wallpapers(Context c, File root) {
+        File dir = new File(root, "Library/Wallpaper/Collections");
+        File tool = new File(c.getApplicationInfo().nativeLibraryDir, "libheicpng.so");
+        File log = new File(c.getFilesDir(), "heicpng.log");
+        if (!tool.exists() || !dir.isDirectory()) return;
+        try {
+            Process p = new ProcessBuilder(tool.getPath(), dir.getPath(), "390w-844h",
+                    new File(c.getFilesDir(), "wallpaper-heic").getPath())
+                    .redirectErrorStream(true)
+                    .redirectOutput(log).start();
+            if (!BootWait.exited(p, 60)) {
+                p.destroyForcibly();
+                Log.w(TAG, "Wallpaper preparation timed out");
+                return;
+            }
+            if (p.exitValue() != 0) {
+                Log.w(TAG, "Wallpaper preparation failed (files/heicpng.log)");
+                return;
+            }
+            // It prints how many it wrote: none on every boot after the first.
+            String wrote = new String(java.nio.file.Files.readAllBytes(log.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8).trim();
+            if (!wrote.equals("0")) PosterCache.refreshLayers(root);
+        } catch (IOException | SecurityException e) {
+            Log.w(TAG, "Cannot prepare wallpapers", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -483,6 +558,23 @@ final class GuestFiles {
             if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
         } catch (IOException e) {
             Log.w(TAG, "cannot set the framebuffer's depth", e);
+        }
+    }
+
+    /**
+     * An earlier build forced Reduce Motion here (fewer first-use shader compiles, steadier
+     * pacing), but it also replaces iOS's app open and close zoom with a flat cross-fade, which
+     * reads as worse. This managed-preferences com.apple.Accessibility plist is ours alone (the
+     * configuration-profile location), so we remove it each boot: that turns Reduce Motion back
+     * off and also clears any Reduce Transparency key an older build wrote, leaving iOS's normal
+     * animations in place.
+     */
+    private static void clearAccessibilityPrefs(File root) {
+        File f = new File(root, "private/var/Managed Preferences/mobile/com.apple.Accessibility.plist");
+        try {
+            if (f.exists() && !f.delete()) throw new IOException("cannot remove " + f);
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "cannot clear accessibility preferences", e);
         }
     }
 

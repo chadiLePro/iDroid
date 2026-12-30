@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -615,4 +616,230 @@ func TestCameraBackARKitFormats(t *testing.T) {
 	if frontMS["AVCaptureSessionPresets"].(map[string]any)["AVCaptureSessionPresetHigh60"].(map[string]any)["MaxFrameRate"] != uint64(30) {
 		t.Fatalf("Front High60 preset should stay 30 fps when lens max is 30")
 	}
+}
+
+// iOS 16's profile names its devices by localizedName, and its CMCapture looks for H10ISP. A root
+// an earlier build set up has the H13 names, which go.
+func TestCameraIOS16Profile(t *testing.T) {
+	root := t.TempDir()
+	profilePath := filepath.Join(root, cameraProfile)
+	if err := os.MkdirAll(filepath.Dir(profilePath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	multi := func() map[string]any {
+		return map[string]any{"AVCaptureSessionPresets": map[string]any{"Common": map[string]any{},
+			"AVCaptureSessionPresetHigh":   "AVCaptureSessionPreset1920x1080",
+			"AVCaptureSessionPresetHigh60": map[string]any{"DeviceFormat": "1080p60"}}}
+	}
+	if err := writePlist(profilePath, map[string]any{"AVCaptureDevices": []any{
+		map[string]any{"localizedName": "Back Camera", "mediaType": "vide", "MultiStream": multi()},
+		map[string]any{"localizedName": "Back Dual Wide Camera", "mediaType": "vide", "MultiStream": multi()},
+		map[string]any{"localizedName": "Front Camera", "mediaType": "vide", "MultiStream": multi()},
+		map[string]any{"mediaType": "soun"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	tree := filepath.Join(t.TempDir(), "DeviceTree")
+	if err := os.WriteFile(tree, tinyTree(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := installRegistry(root, tree); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	module, caps := filepath.Join(dir, "provider"), filepath.Join(dir, "caps.json")
+	if err := os.WriteFile(module, []byte("module"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caps, []byte(`{"Back Camera":{"Width":4080,"Height":3060,"MaxFrameRate":60},"Front Camera":{"Width":3648,"Height":2736,"MaxFrameRate":30}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	regPath, oldModule := filepath.Join(root, registryDir, registryFile), filepath.Join(root, camera16OldModule)
+	old, err := readRegistry(regPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, nodes, _ := registryNodes(old)
+	planted := false
+	for _, n := range nodes {
+		platform, services, _ := registryNodes(n)
+		if class, _ := platform.get("class"); class == vStr("AppleARMPE") {
+			s := service("iDroidCamera", camera16OldClass, base, nil, &ids{maxRegistryID(old) + 1})
+			platform.set("children", append(services, nodeValue(s)))
+			planted = true
+		}
+	}
+	if !planted {
+		t.Fatal("no AppleARMPE")
+	}
+	if err := os.WriteFile(regPath, serializeRegistry(old), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(oldModule), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldModule, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var before []byte
+	for i := 0; i < 2; i++ { // again at each boot
+		if err := cameraCmd([]string{root, module, caps, "-microphone"}); err != nil {
+			t.Fatal(err)
+		}
+		reg, err := os.ReadFile(filepath.Join(root, registryDir, registryFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(reg, []byte(camera16Class)) || bytes.Contains(reg, []byte("iDroidPreviewScaler")) ||
+			bytes.Contains(reg, []byte(camera16OldClass)) {
+			t.Fatal("wrong iOS 16 camera services")
+		}
+		if i == 1 && !bytes.Equal(before, reg) {
+			t.Fatal("registry changed on the second run")
+		}
+		before = reg
+	}
+	if _, err := os.Lstat(oldModule); !os.IsNotExist(err) {
+		t.Fatalf("old module: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, camera16Module)); err != nil || string(b) != "module" {
+		t.Fatalf("module: %q %v", b, err)
+	}
+	b, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ AVCaptureDevices []map[string]any }
+	if _, err := plist.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.AVCaptureDevices) != 3 || got.AVCaptureDevices[2]["uniqueName"] != "Microphone" {
+		t.Fatalf("devices: %v", got.AVCaptureDevices)
+	}
+	high := got.AVCaptureDevices[0]["MultiStream"].(map[string]any)["AVCaptureSessionPresets"].(map[string]any)["AVCaptureSessionPresetHigh60"].(map[string]any)
+	if high["MaxFrameRate"] != uint64(60) {
+		t.Fatalf("High60: %v", high)
+	}
+}
+
+// The provider the app carries, where it is built: patched once, signed again, and no other.
+func TestPatchCamera16Module(t *testing.T) {
+	if b, ok, err := patchCamera16Module([]byte("module")); ok || err != nil || string(b) != "module" {
+		t.Fatalf("unknown provider: %q %v %v", b, ok, err)
+	}
+	module, err := os.ReadFile("../../build/camera/ISP.mediacapture")
+	if err != nil {
+		t.Skip("no provider built")
+	}
+	b, ok, err := patchCamera16Module(module)
+	if err != nil || !ok || len(b) != len(module) {
+		t.Fatalf("provider not patched: %v %v", ok, err)
+	}
+	if !bytes.Equal(b[camera16MergeAt:camera16MergeAt+len(camera16Merge)], camera16Merge) {
+		t.Fatal("no merge code")
+	}
+	insn := le.Uint32(b[camera16StoreAt:])
+	if to := camera16StoreAt + int(int32(insn<<6)>>6)*4; insn>>26 != 0x25 || to != camera16MergeAt {
+		t.Fatalf("store calls %#x", to)
+	}
+	if _, again, err := patchCamera16Module(b); again || err != nil {
+		t.Fatalf("patched twice: %v %v", again, err)
+	}
+}
+
+// The plugin's route changes: made and taken out again whatever an earlier build left, and only
+// where every instruction is a known one.
+func TestVirtualAudio16(t *testing.T) {
+	const size, sig = 0x200000, 0x1f8000
+	stock := makeSignedMachO(size, sig)
+	for _, list := range [][]insnPatch{virtualAudio16Earlier, virtualAudio16Routes} {
+		for _, p := range list {
+			for _, at := range p.at {
+				le.PutUint32(stock[at:], p.stock)
+			}
+		}
+	}
+	for at := 0; at < sig; at += 0x1000 {
+		if err := resignPages(stock, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	earlier := bytes.Clone(stock)
+	for _, p := range virtualAudio16Earlier {
+		for _, at := range p.at {
+			le.PutUint32(earlier[at:], p.changed)
+		}
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, virtualAudioPlugin)
+	if err := patchVirtualAudio16(root, true); err != nil { // no plugin
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var routed []byte
+	for _, start := range [][]byte{stock, earlier} {
+		if err := os.WriteFile(path, start, 0755); err != nil {
+			t.Fatal(err)
+		}
+		for _, routes := range []bool{false, true, true, false} {
+			if err := patchVirtualAudio16(root, routes); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !routes && !bytes.Equal(b, stock) {
+				t.Fatal("not the plugin's own code")
+			}
+			if routes && routed == nil {
+				routed = b
+			}
+			if routes && (!bytes.Equal(b, routed) || le.Uint32(b[0x8d888:]) != 0x7a4b1904) {
+				t.Fatal("wrong route code")
+			}
+		}
+	}
+	other := bytes.Clone(stock)
+	le.PutUint32(other[0x8d884:], 0)
+	if err := os.WriteFile(path, other, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := patchVirtualAudio16(root, true); err == nil {
+		t.Fatal("another plugin accepted")
+	}
+	if b, _ := os.ReadFile(path); !bytes.Equal(b, other) {
+		t.Fatal("another plugin changed")
+	}
+}
+
+// makeSignedMachO is a thin Mach-O with a SHA-256 code directory of 4 KB pages.
+func makeSignedMachO(size, sig int) []byte {
+	b := make([]byte, size)
+	le.PutUint32(b, 0xfeedfacf)
+	le.PutUint32(b[16:], 1)
+	le.PutUint32(b[20:], 16)
+	le.PutUint32(b[32:], lcCodeSignature)
+	le.PutUint32(b[36:], 16)
+	le.PutUint32(b[40:], uint32(sig))
+	slots := sig / 0x1000
+	cd := 44 + slots*32
+	length := 20 + cd
+	le.PutUint32(b[44:], uint32(length))
+	be, s := binary.BigEndian, b[sig:]
+	be.PutUint32(s, 0xfade0cc0)
+	be.PutUint32(s[4:], uint32(length))
+	be.PutUint32(s[8:], 1)
+	be.PutUint32(s[16:], 20)
+	c := s[20:]
+	be.PutUint32(c, 0xfade0c02)
+	be.PutUint32(c[4:], uint32(cd))
+	be.PutUint32(c[8:], 0x20001)
+	be.PutUint32(c[16:], 44)
+	be.PutUint32(c[28:], uint32(slots))
+	be.PutUint32(c[32:], uint32(sig))
+	c[36], c[37], c[39] = 32, 2, 12
+	return b
 }

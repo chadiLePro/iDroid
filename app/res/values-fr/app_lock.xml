@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_lock_title">Verrouiller iDroid</string>
+    <string name="app_lock_detail">Demande un code à 6 chiffres, votre empreinte ou votre visage à l’ouverture d’iDroid. Cela verrouille l’app iDroid, pas iOS lui-même. Si vous oubliez le code, le verrouillage de votre téléphone l’ouvre.</string>
+    <string name="app_lock_change">Modifier le code</string>
+    <string name="app_lock_bio">Empreinte ou visage</string>
+    <string name="app_lock_bio_detail">Utilise ce qui est configuré sur ce téléphone. Android décide si la reconnaissance faciale peut servir dans les apps.</string>
+    <string name="app_lock_need">Configurez d’abord un verrouillage d’écran sur votre téléphone : il sert si vous oubliez ce code.</string>
+    <string name="app_lock_enter">Saisissez votre code</string>
+    <string name="app_lock_new">Choisissez un code à 6 chiffres</string>
+    <string name="app_lock_again">Saisissez-le à nouveau</string>
+    <string name="app_lock_differs">Les codes ne correspondent pas</string>
+    <string name="app_lock_wrong">Code incorrect</string>
+    <string name="app_lock_wait">Trop de codes incorrects. Réessayez dans %1$d min</string>
+    <string name="app_lock_forgot">Code oublié ?</string>
+    <string name="app_lock_prompt">Déverrouiller iDroid</string>
+    <string name="app_lock_use_code">Utiliser le code</string>
+    <string name="app_lock_sensor">Scanner</string>
+    <string name="app_lock_erase">Effacer</string>
+    <string name="app_lock_cancel">Annuler</string>
+</resources>

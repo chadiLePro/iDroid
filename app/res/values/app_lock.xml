@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_lock_title">Lock iDroid</string>
+    <string name="app_lock_detail">Asks for a 6-digit code, your fingerprint or your face when you open iDroid. This locks the iDroid app, not iOS itself. If you forget the code, your phone\'s own lock opens it.</string>
+    <string name="app_lock_change">Change the code</string>
+    <string name="app_lock_bio">Fingerprint or face</string>
+    <string name="app_lock_bio_detail">Uses what is set up on this phone. Android decides whether face unlock may be used in apps.</string>
+    <string name="app_lock_need">Set a screen lock on your phone first: it is the way in if you forget this code.</string>
+    <string name="app_lock_enter">Enter your code</string>
+    <string name="app_lock_new">Choose a 6-digit code</string>
+    <string name="app_lock_again">Enter it again</string>
+    <string name="app_lock_differs">The codes are not the same</string>
+    <string name="app_lock_wrong">Wrong code</string>
+    <string name="app_lock_wait">Too many wrong codes. Try again in %1$d min</string>
+    <string name="app_lock_forgot">Forgot code?</string>
+    <string name="app_lock_prompt">Unlock iDroid</string>
+    <string name="app_lock_use_code">Use code</string>
+    <string name="app_lock_sensor">Scan</string>
+    <string name="app_lock_erase">Delete</string>
+    <string name="app_lock_cancel">Cancel</string>
+</resources>

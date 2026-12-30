@@ -15,6 +15,7 @@ struct SharedCache {
   uint64_t dyld_mh = 0;     // dyldInCacheMH
   uint64_t dev = 0, ino = 0;
   uint64_t dynamic_offset = 0, dynamic_size = 0;
+  uint32_t mapping_offset = 0;  // dyld_cache_header.mappingOffset: the header's size
 };
 extern SharedCache g_cache;
 extern uint32_t g_platform;  // LC_BUILD_VERSION platform: 1 macOS, 2 iOS

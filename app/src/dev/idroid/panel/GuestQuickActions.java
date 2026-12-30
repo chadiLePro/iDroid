@@ -137,6 +137,44 @@ final class GuestQuickActions {
         unavailable();
     }
 
+    /** Whether the user has mobile data on; null where Android does not say. */
+    private Boolean mobileData() {
+        try {
+            return activity.getSystemService(android.telephony.TelephonyManager.class)
+                    .createForSubscriptionId(android.telephony.SubscriptionManager.getDefaultDataSubscriptionId())
+                    .isDataEnabled();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** With Shizuku or root iDroid switches it; without, Android's own panel does. */
+    private void switchMobileData(Boolean on) {
+        int sim = android.telephony.SubscriptionManager.getDefaultDataSubscriptionId();
+        if (on == null || sim < 0 || !HostPrivilege.isAvailable()) {
+            internetPanel();
+            return;
+        }
+        new Thread(() -> {
+            boolean done = HostPrivilege.setMobileData(sim, !on);
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (!done) internetPanel();
+                else Toast.makeText(activity, on ? R.string.nav_mobile_off : R.string.nav_mobile_on,
+                        Toast.LENGTH_SHORT).show();
+            });
+        }, "mobile data").start();
+    }
+
+    private void internetPanel() {
+        activity.unpinIfPinned();
+        try {
+            activity.startActivity(new Intent(android.provider.Settings.Panel.ACTION_INTERNET_CONNECTIVITY));
+        } catch (android.content.ActivityNotFoundException e) {
+            unavailable();
+        }
+    }
+
     private String network() {
         ConnectivityManager cm = activity.getSystemService(ConnectivityManager.class);
         NetworkCapabilities n = cm.getNetworkCapabilities(cm.getActiveNetwork());
@@ -196,6 +234,13 @@ final class GuestQuickActions {
         LinearLayout middle = row(box);
         button(middle, R.drawable.nav_wifi, R.string.nav_wifi, () -> guest('W'));
         button(middle, R.drawable.nav_location, R.string.nav_location, () -> guest('L'));
+        if (CellularLink.supported(activity)) {
+            LinearLayout mobile = row(box);
+            Boolean on = mobileData();
+            ImageButton data = button(mobile, R.drawable.nav_data, R.string.nav_mobile, () -> switchMobileData(on));
+            if (Boolean.TRUE.equals(on)) data.setColorFilter(activity.getColor(R.color.accent));
+            button(mobile, R.drawable.nav_internet, R.string.nav_internet, this::internetPanel);
+        }
         LinearLayout mediaRow = row(box);
         if (Build.VERSION.SDK_INT >= 34)
             button(mediaRow, R.drawable.nav_output, R.string.nav_output, this::mediaOutput);

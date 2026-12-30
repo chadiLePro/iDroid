@@ -59,6 +59,11 @@ final class WifiLink {
     private static final int CMD_SCAN = 1;
     private static final int CMD_LEAVE_CARPLAY = 2;
     private static final int CMD_APPROVE_CARPLAY = 3;
+    private static final int CMD_POWER = 4;
+    private static final int CMD_JOIN = 5;
+    private static final int CMD_CELLULAR = 6;
+    private static final int JOIN_BYTES = 100;  // u8 security, SSID length, key length, 0; SSID[32]; key[64]
+    private boolean joinFailed;  // for the next report; guarded by lock
 
     private static final int MAX_SCAN_RESULTS = 64;
     private static final int MAX_SCAN_IE_BYTES = 512;
@@ -621,7 +626,10 @@ final class WifiLink {
         b.put(ssidField);
         b.put(associated ? bssidBytes : new byte[6], 0, 6);
         b.put(associated ? security : SEC_UNKNOWN);
-        b.put((byte) 0);  // reserved0
+        synchronized (lock) {
+            b.put((byte) (joinFailed ? 1 : 0));
+            joinFailed = false;
+        }
         if (display != null) {
             b.put(display.peer);
             b.putInt(display.session);
@@ -758,6 +766,19 @@ final class WifiLink {
         }
     }
 
+    /** The network picked in iOS. iOS is told when Android is on it (publish), and here when it is not. */
+    private void join(byte[] j) {
+        String ssid = new String(j, 4, Math.min(32, j[1]), StandardCharsets.UTF_8);
+        String key = new String(j, 36, Math.min(64, j[2]), StandardCharsets.US_ASCII);
+        byte security = j[0];
+        java.util.Arrays.fill(j, (byte) 0);
+        HostPrivilege.joinWifi(app, ssid, security == SEC_OPEN ? "open" : security == SEC_WPA3_SAE ? "wpa3" : "wpa2",
+                key, joined -> {
+                    if (!joined) synchronized (lock) { joinFailed = true; }
+                    publish();
+                });
+    }
+
     @SuppressWarnings("deprecation")
     private void handleCommand(byte[] pkt) {
         ByteBuffer b = ByteBuffer.wrap(pkt).order(ByteOrder.LITTLE_ENDIAN);
@@ -769,6 +790,8 @@ final class WifiLink {
 
         if (op == CMD_LEAVE_CARPLAY) CarPlay.leave(arg);
         if (op == CMD_APPROVE_CARPLAY) CarPlay.approve(arg);
+        if (op == CMD_POWER && Device.current(app).ios()) HostPrivilege.switchWifi(app, arg != 0);
+        if (op == CMD_CELLULAR) CellularLink.command(app, arg);
         if (op == CMD_SCAN) {
             boolean startedScan = useHostPrivilege() && HostPrivilege.startWifiScan();
             boolean skipFallbackScan = false;
@@ -978,7 +1001,13 @@ final class WifiLink {
                     synchronized (lock) {
                         if (!started || socket != s) return;
                     }
-                    handleCommand(cmd);
+                    byte[] join = null;
+                    if (ByteBuffer.wrap(cmd).order(ByteOrder.LITTLE_ENDIAN).getInt(8) == CMD_JOIN) {
+                        join = new byte[JOIN_BYTES];
+                        readFully(in, join);
+                    }
+                    if (join != null) join(join);
+                    else handleCommand(cmd);
                 }
             } catch (IOException ignored) {
             }

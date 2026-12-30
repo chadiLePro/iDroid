@@ -12,9 +12,32 @@ final class PhoneDisplay {
     // Galaxy A56, the tall-screen height below makes it exactly the panel's resolution, so iOS
     // draws no more pixels than the screen has. kernel/identity.cpp accepts the same widths.
     static final int[] WIDTHS = {320, 346, 360, 390, 406, 460, 520};
+    // The iPhone 14 Pro's logical size (393 x 852 points) at @3x: 1179 x 2556 pixels. iOS 16
+    // derives ArtworkDeviceSubType from the main screen's pixel height, so a panel exactly this
+    // tall makes it a 14 Pro-class display with the system's own Dynamic Island.
+    static final int ISLAND_POINTS_W = 393, ISLAND_POINTS_H = 852;
     private final int shortSide, longSide, usableHeight;
     private final boolean fillTall;
     final int requestedWidth, points, quality, scale, width, height;
+
+    /** The fixed 14 Pro display that turns the Dynamic Island on; always @3x and 1179 x 2556. */
+    static PhoneDisplay island() {
+        return new PhoneDisplay();
+    }
+
+    private PhoneDisplay() {
+        shortSide = longSide = usableHeight = 0;
+        fillTall = false;
+        requestedWidth = points = ISLAND_POINTS_W;
+        quality = scale = 3;
+        width = ISLAND_POINTS_W * 3;   // 1179
+        height = ISLAND_POINTS_H * 3;  // 2556
+    }
+
+    /** The iPhone 14's own screen, 390 x 844 pt at 3x: the one iOS 16 draws right without the island. */
+    static PhoneDisplay ios16() {
+        return new PhoneDisplay(IPHONE_14, 3);
+    }
 
     PhoneDisplay(int requested, int quality) {
         this(requested, quality, false);
@@ -230,6 +253,7 @@ final class PhoneDisplay {
     PhoneDisplay effective(java.util.List<String> args) {
         Args found = scan(args);
         if (!found.display) return found.panel ? null : standard() ? null : this;
+        if (island().spec().equals(found.spec)) return island();
         for (int w : WIDTHS) for (int s = 2; s <= 3; s++) {
             PhoneDisplay candidate = new PhoneDisplay(w, s);
             if (candidate.spec().equals(found.spec)) return candidate;
@@ -252,13 +276,18 @@ final class PhoneDisplay {
         throw new IllegalArgumentException("Invalid --phone-display");
     }
 
-    // MobileGestalt saves the scale from /chosen across boots, even when the panel
-    // has changed. Drop just its generated cache before launchd starts any clients.
-    static boolean refreshScale(java.io.File root, int previous, int scale) {
-        if (previous == scale) return true;
+    // MobileGestalt saves values derived from the panel (/chosen's scale, and the main screen's
+    // pixel height, which is ArtworkDeviceSubType) across boots, even when the panel has changed.
+    // Drop its generated cache before launchd starts any clients, so they are recomputed.
+    static boolean dropGestaltCache(java.io.File root) {
         java.io.File cache = new java.io.File(root, "private/var/containers/Shared/SystemGroup/"
                 + "systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist");
         return cache.delete() || !cache.exists();
+    }
+
+    static boolean refreshScale(java.io.File root, int previous, int scale) {
+        if (previous == scale) return true;
+        return dropGestaltCache(root);
     }
 
     boolean standard() { return width == 1170 && height == 2532; }

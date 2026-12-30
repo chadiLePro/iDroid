@@ -39,9 +39,11 @@ final class MotionSensors implements SensorEventListener {
             COMPASS_MOTION = PanelOutbox.COMPASS_MOTION;
     // 200 Hz: faster needs HIGH_SAMPLING_RATE_SENSORS (Android 12), and iOS asks 100 at most.
     private static final int FASTEST_US = 5000;
+    private static final int[] SLOWER_US = {10000, 20000, 40000};
     // Debounce slower non-zero ReportInterval step-downs so brief locationd subscriber bounces
     // (e.g. 60 Hz -> 5 Hz -> 60 Hz during map mode switches) do not reset HAL sensor fusion.
     private static final long RATE_STEPDOWN_DEBOUNCE_MS = 300L;
+    private static final long RAW_SLOWDOWN_MS = 3000L;
     private static final float G = SensorManager.GRAVITY_EARTH;
 
     private final Context context;
@@ -51,13 +53,20 @@ final class MotionSensors implements SensorEventListener {
     private final Sensor[] sensors = new Sensor[4];
     private final MotionAxes.RateGate[] gates = new MotionAxes.RateGate[4];
     private final AmbientLight light;
+    private final Surroundings surroundings;
+    private final Steps steps;
     private final int[] micros = new int[8];  // what iOS last asked for each; 0: off
+    private final int[] registered = new int[4];  // the period Android was asked for; 0: off
     private int appliedCompassUs;
     private final HandlerThread thread = new HandlerThread("motion-sensors");
     private final Handler handler;
     private final Object postLock = new Object();
     private boolean closed;
     private final DisplayManager.DisplayListener displayListener;
+    // iOS turns a raw sensor down and up again several times a second while it draws parallax. Each
+    // turn is a call to Android's sensor service, so a slower rate waits; the gate drops the rest.
+    private final Runnable[] slowDown = {null, () -> register(ACCELEROMETER), () -> register(GYRO),
+            () -> register(MAGNETOMETER)};
     private final Runnable applyCompassRate = () -> applyCompassMotionRate(micros[COMPASS_MOTION]);
     // Read and written on `handler` only.
     private int cachedPortraitRotation = Surface.ROTATION_0;
@@ -80,6 +89,9 @@ final class MotionSensors implements SensorEventListener {
         thread.start();
         handler = new Handler(thread.getLooper());
         light = new AmbientLight(manager, link, handler);
+        surroundings = new Surroundings(manager, link::sensor, handler);
+        steps = new Steps(context, manager, link::sensor, handler);
+        if (Device.current(context) == Device.PHONE) post(steps::start);
         displayListener = new DisplayManager.DisplayListener() {
             @Override public void onDisplayAdded(int id) { cachedPortraitRotation = readPortraitSensorRotation(); }
             @Override public void onDisplayRemoved(int id) { cachedPortraitRotation = readPortraitSensorRotation(); }
@@ -116,6 +128,10 @@ final class MotionSensors implements SensorEventListener {
     private void rateOnHandler(int sensor, int us) {
         if (sensor == AMBIENT_LIGHT) {
             light.rate(us);
+            return;
+        }
+        if (sensor == PanelOutbox.PROXIMITY || sensor == PanelOutbox.PRESSURE) {
+            surroundings.rate(sensor, us);
             return;
         }
         if (sensor < 1 || sensor >= micros.length || micros[sensor] == us) return;
@@ -185,11 +201,38 @@ final class MotionSensors implements SensorEventListener {
             }
         } else {
             if (sensors[sensor] == null) return;
-            if (micros[sensor] != 0) manager.unregisterListener(this, sensors[sensor]);
             micros[sensor] = us;
             gates[sensor] = us == 0 ? null : new MotionAxes.RateGate();
-            if (us != 0) manager.registerListener(this, sensors[sensor], Math.max(us, FASTEST_US), handler);
+            handler.removeCallbacks(slowDown[sensor]);
+            if (MotionAxes.mayWait(registered[sensor], us)) postDelayed(slowDown[sensor], RAW_SLOWDOWN_MS);
+            else register(sensor);
         }
+    }
+
+    /** Has Android give a raw sensor at the rate iOS last asked for. */
+    private void register(int sensor) {
+        int us = micros[sensor] == 0 ? 0 : Math.max(micros[sensor], FASTEST_US);
+        if (registered[sensor] == us) return;
+        if (registered[sensor] != 0) manager.unregisterListener(this, sensors[sensor]);
+        registered[sensor] = us;
+        if (us != 0) listen(this, sensors[sensor], us);
+    }
+
+    /**
+     * Some phones refuse a rate they say they have (a Galaxy S25 FE its uncalibrated gyroscope at
+     * 200 Hz, each time), and the sensor then gave nothing at all: the next slower one is asked for.
+     */
+    private boolean listen(SensorEventListener to, Sensor sensor, int us) {
+        if (manager.registerListener(to, sensor, us, handler)) return true;
+        for (int slower : SLOWER_US) {
+            if (slower <= us) continue;
+            manager.unregisterListener(to, sensor);
+            if (!manager.registerListener(to, sensor, slower, handler)) continue;
+            Log.i("iDroid.MotionSensors", sensor.getName() + ": " + slower + " us for " + us);
+            return true;
+        }
+        Log.w("iDroid.MotionSensors", sensor.getName() + ": no samples at " + us + " us");
+        return false;
     }
 
     private void applyCompassMotionRate(int us) {
@@ -225,6 +268,11 @@ final class MotionSensors implements SensorEventListener {
         post(() -> cachedPortraitRotation = readPortraitSensorRotation());
     }
 
+    /** iOS is there to be told of the steps. */
+    void connected() {
+        post(steps::connected);
+    }
+
     /** All off: the link is gone (a new one says again what it wants). */
     void off() {
         post(this::offOnHandler);
@@ -232,6 +280,8 @@ final class MotionSensors implements SensorEventListener {
 
     private void offOnHandler() {
         handler.removeCallbacks(applyCompassRate);
+        for (Runnable r : slowDown) if (r != null) handler.removeCallbacks(r);
+        java.util.Arrays.fill(registered, 0);
         manager.unregisterListener(this);
         if (motion != null) {
             manager.unregisterListener(motion);
@@ -242,6 +292,8 @@ final class MotionSensors implements SensorEventListener {
         manager.unregisterListener(compass);
         manager.unregisterListener(orientation);
         light.off();
+        surroundings.off();
+        steps.disconnected();
         appliedCompassUs = 0;
         resetCompassState();
         handler.removeCallbacks(pulseFollowup);
@@ -256,6 +308,7 @@ final class MotionSensors implements SensorEventListener {
             if (closed) return;
             closed = true;
             handler.post(this::offOnHandler);
+            handler.post(steps::stop);
         }
         if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
         thread.quitSafely();
@@ -365,8 +418,8 @@ final class MotionSensors implements SensorEventListener {
 
         boolean start() {
             Sensor accel = sensors[ACCELEROMETER];
-            if (!manager.registerListener(this, rotation, us, handler)) return false;
-            if (rate != null) manager.registerListener(this, rate, us, rateLatency, handler);
+            if (!listen(this, rotation, us)) return false;
+            if (rate != null && !manager.registerListener(this, rate, us, rateLatency, handler)) listen(this, rate, us);
             MotionAxes.RawAcceleration raw = null;
             if (userAcceleration != null && accel != null && userAcceleration.getFifoMaxEventCount() == 0
                     && MotionAxes.useRaw(us, userAcceleration.getMaxDelay(), accel.getMaxDelay())

@@ -7,7 +7,7 @@ namespace idroid::trap { struct Sys; }
 
 namespace idroid::bluetooth::audio {
 
-void init();
+void init(bool ios16 = false);
 void reset_after_fork();
 bool call(const char* path, int number, const uint64_t* args, trap::Sys* result);
 void closed(int fd);

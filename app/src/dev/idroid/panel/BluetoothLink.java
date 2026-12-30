@@ -78,10 +78,11 @@ final class BluetoothLink {
         }
     }
 
-    static BluetoothLink open(Activity c, Runnable powerOn, Runnable reconcile, BluetoothPairing pairing) {
+    static BluetoothLink open(Activity c, Runnable powerOn, Runnable powerOff, Runnable opened, Runnable reconcile,
+             BluetoothPairing pairing) {
         if (!supported(c) || Device.current(c) != Device.PHONE) return null;
         try {
-            return new BluetoothLink(c, powerOn, reconcile, pairing);
+            return new BluetoothLink(c, powerOn, powerOff, opened, reconcile, pairing);
         } catch (ErrnoException | IOException | RuntimeException e) {
             Log.w(TAG, "Bluetooth link unavailable");
             return null;
@@ -89,7 +90,7 @@ final class BluetoothLink {
     }
 
     private final Activity activity;
-    private final Runnable powerOn, reconcile;
+    private final Runnable powerOn, powerOff, opened, reconcile;
     private final BluetoothPairing pairing;
     private final LocalSocket bound = new LocalSocket(LocalSocket.SOCKET_SEQPACKET);
     private final LocalServerSocket listener;
@@ -98,10 +99,13 @@ final class BluetoothLink {
     private final BluetoothDiscovery.Peers<Peripheral> peers = new BluetoothDiscovery.Peers<>();
     private boolean awaitingAccess;
 
-    private BluetoothLink(Activity activity, Runnable powerOn, Runnable reconcile, BluetoothPairing pairing)
+    private BluetoothLink(Activity activity, Runnable powerOn, Runnable powerOff, Runnable opened,
+            Runnable reconcile, BluetoothPairing pairing)
             throws IOException, ErrnoException {
         this.activity = activity;
         this.powerOn = powerOn;
+        this.powerOff = powerOff;
+        this.opened = opened;
         this.reconcile = reconcile;
         this.pairing = pairing;
         File path = path(activity);
@@ -220,7 +224,7 @@ final class BluetoothLink {
         p.events = (short) OsConstants.POLLIN;
         StructPollfd[] fds = {p};
         Os.fcntlInt(fd, OsConstants.F_SETFL, OsConstants.O_NONBLOCK);
-        // 'P' for power, 'I' for Inquiry, 'V' for visibility, 'C' for Classic, 'G' for GATT.
+        // 'P' for power on, 'O' for off, 'I' for Inquiry, 'V' for visibility, 'C' for Classic, 'G' for GATT.
         // A silent connection is LE. Ignore transient filter changes.
         boolean explicit = Os.poll(fds, 350) != 0;
         if (explicit) {
@@ -269,7 +273,12 @@ final class BluetoothLink {
                 new Thread(() -> offerVisibility(peer, fds, offer), "bt-visibility").start();
                 return true;
             }
+            if (msg[0] == 'O') {  // iOS turned Bluetooth off
+                activity.runOnUiThread(() -> { if (!closed) powerOff.run(); });
+                return false;
+            }
             if (msg[0] == 'P') {
+                activity.runOnUiThread(opened);
                 synchronized (this) { peers.clear(); }
                 activity.runOnUiThread(() -> {
                     if (!closed) {

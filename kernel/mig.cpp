@@ -450,7 +450,13 @@ uint64_t host_page_size() {
 // Stack-only /proc/<pid>/status reader for RSS and peak RSS (VmHWM), paired with
 // vm::mapped_bytes() for guest virtual_size (excluding vm::reserve_all()'s PROT_NONE
 // reservation). Self queries cache RSS/peak for 50 ms keyed by host PID (reset on fork).
-void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_t* rss_peak_out) {
+// footprint_out: the memory that is the process's own (as proc::Memory::footprint: anonymous, and
+// what of it is swapped out). RSS has the pages of the shared cache as well, hundreds of MB in a
+// large process, which XNU's phys_footprint leaves out: WebKit and JavaScriptCore measure it
+// against their limit and, near that, collect garbage without end and drop compiled code.
+void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_t* rss_peak_out,
+                   uint64_t* footprint_out = nullptr) {
+  static std::atomic<uint64_t> s_footprint{0};
   static std::atomic<pid_t> s_cached_pid{0};
   static std::atomic<uint64_t> s_last_ms{0};
   static std::atomic<uint64_t> s_rss{0};
@@ -471,11 +477,12 @@ void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_
         *vsize_out = vsize;
         *rss_out = rss;
         *rss_peak_out = peak;
+        if (footprint_out) *footprint_out = s_footprint.load(std::memory_order_relaxed);
         return;
       }
     }
   }
-  uint64_t host_vsize = 0, rss = 0, hwm = 0;
+  uint64_t host_vsize = 0, rss = 0, hwm = 0, footprint = 0;
   char path[48];
   if (hpid > 0) path::format_proc_pid(path, sizeof path, hpid, "/status");
   else memcpy(path, "/proc/self/status", 18);
@@ -498,6 +505,7 @@ void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_
       host_vsize = parse_kb("\nVmSize:");
       hwm = parse_kb("\nVmHWM:");
       rss = parse_kb("\nVmRSS:");
+      footprint = parse_kb("\nRssAnon:") + parse_kb("\nVmSwap:");
     }
   }
   if (!rss) {
@@ -525,6 +533,7 @@ void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_
       }
     }
   }
+  if (!footprint) footprint = rss;  // a host that does not tell them apart
   uint64_t peak = hwm > rss ? hwm : rss;
   uint64_t vsize = 0;
   if (hpid <= 0) {
@@ -537,6 +546,7 @@ void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_
       if (prev_peak > peak) peak = prev_peak;
     }
     s_rss.store(rss, std::memory_order_relaxed);
+    s_footprint.store(footprint, std::memory_order_relaxed);
     s_last_ms.store(now_ms, std::memory_order_relaxed);
     vsize = vm::mapped_bytes();
     if (vsize < rss) vsize = rss;
@@ -549,6 +559,7 @@ void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_
   *vsize_out = vsize;
   *rss_out = rss;
   *rss_peak_out = peak;
+  if (footprint_out) *footprint_out = footprint;
 }
 
 // HOST_VM_INFO64 reports counts in guest pages (16 KiB), even on 4 KiB hosts.
@@ -844,9 +855,9 @@ uint32_t task_info(int32_t pid, int32_t flavor, int32_t* out, uint32_t cap) {
     }
     case 22: case 23: {  // TASK_VM_INFO[_PURGEABLE] (osfmk/mach/task_info.h, 93 words / 372 bytes, pack(4))
       int32_t hpid = (pid > 0 && pid != proc::self_pid()) ? proc::host_pid_of(pid) : 0;
-      uint64_t vsize = 0, rss = 0, rss_peak = 0;
-      read_task_mem(hpid, &vsize, &rss, &rss_peak);
-      uint64_t remaining = limit_bytes_remaining_for_rss(rss);
+      uint64_t vsize = 0, rss = 0, rss_peak = 0, footprint = 0;
+      read_task_mem(hpid, &vsize, &rss, &rss_peak, &footprint);
+      uint64_t remaining = limit_bytes_remaining_for_rss(footprint);
       uint8_t raw[372] = {};
       auto put64 = [&](size_t off, uint64_t val) { memcpy(raw + off, &val, 8); };
       auto put32 = [&](size_t off, uint32_t val) { memcpy(raw + off, &val, 4); };
@@ -855,9 +866,9 @@ uint32_t task_info(int32_t pid, int32_t flavor, int32_t* out, uint32_t cap) {
       put32(12, vm::kPage);       // page_size
       put64(16, rss);             // resident_size
       put64(24, rss_peak);        // resident_size_peak
-      put64(48, rss);             // internal
+      put64(48, footprint);             // internal
       put64(56, rss_peak);        // internal_peak
-      put64(144, rss);            // phys_footprint
+      put64(144, footprint);            // phys_footprint
       put64(152, vm::kGuestLo);   // min_address
       put64(160, vm::guest_hi()); // max_address
       put64(168, rss_peak);       // ledger_phys_footprint_peak
@@ -908,9 +919,9 @@ uint32_t resident_pages(uint64_t lo, uint64_t hi, uint64_t scan_limit) {
 }  // namespace
 
 uint64_t self_limit_bytes_remaining() {
-  uint64_t vsize = 0, rss = 0, rss_peak = 0;
-  read_task_mem(0, &vsize, &rss, &rss_peak);
-  return limit_bytes_remaining_for_rss(rss);
+  uint64_t vsize = 0, rss = 0, rss_peak = 0, footprint = 0;
+  read_task_mem(0, &vsize, &rss, &rss_peak, &footprint);
+  return limit_bytes_remaining_for_rss(footprint);
 }
 
 bool parse(Request& rq) {
@@ -1341,10 +1352,19 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
                                         : vm::protect(arg<uint64_t>(rq, 0), arg<uint64_t>(rq, 8), arg<int32_t>(rq, 20) & 7));
       return 0;
     case gen::MIG_mach_ports_lookup: {
-      // _kernelrpc_mach_ports_lookup3 (same id): three port descriptors
+      // _kernelrpc_mach_ports_lookup3 (same id): three port descriptors. Before iOS 17 the
+      // routine is mach_ports_lookup: one OOL ports descriptor and init_port_setCnt, a reply
+      // of 56 bytes (three descriptors are MACH_RCV_TOO_LARGE for it).
       uint32_t names[3] = {0, 0, 0}, disp[3] = {MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND};
       for (int k = 0; k < 3; ++k) ipc::registered_get(static_cast<int>(rq.kobj_data), k, &names[k]);
-      n = r.ports(names, disp, 3);
+      if (identity::os_major() < 17) {
+        static thread_local uint32_t ool[3];
+        memcpy(ool, names, sizeof ool);
+        uint32_t count = 3;
+        n = r.ool_ports(ool, count, MACH_MSG_TYPE_MOVE_SEND, &count, 4);
+      } else {
+        n = r.ports(names, disp, 3);
+      }
       return 0;
     }
     case gen::MIG_host_get_io_main: {
@@ -1435,6 +1455,22 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.simple(ipc::host_special_set(arg<int32_t>(rq, 0), rq.nports ? rq.ports[0] : 0));
       return 0;
     case gen::MIG_mach_ports_register:  // _kernelrpc_mach_ports_register3: three ports
+      if (identity::os_major() < 17 && (rq.bits & MACH_MSGH_BITS_COMPLEX) && rq.size >= 24 + 4 + 16 &&
+          rq.body[4 + 11] == 2 /* MACH_MSG_OOL_PORTS_DESCRIPTOR */) {
+        // Before iOS 17: mach_ports_register sends the ports as one OOL ports array, the
+        // names in the sender's space (this process's: it is served here).
+        uint64_t addr;
+        uint32_t count;
+        memcpy(&addr, rq.body + 4, 8);
+        memcpy(&count, rq.body + 4 + 12, 4);
+        for (uint32_t k = 0; k < 3; ++k) {
+          uint32_t name = 0;
+          if (k < count && addr && vm::range_in_guest(addr + 4 * k, 4)) memcpy(&name, reinterpret_cast<const void*>(addr + 4 * k), 4);
+          ipc::registered_set(static_cast<int>(rq.kobj_data), static_cast<int>(k), name);
+        }
+        n = r.simple(KERN_SUCCESS);
+        return 0;
+      }
       for (uint32_t k = 0; k < 3 && k < rq.nports; ++k)
         ipc::registered_set(static_cast<int>(rq.kobj_data), static_cast<int>(k), rq.ports[k]);
       n = r.simple(KERN_SUCCESS);

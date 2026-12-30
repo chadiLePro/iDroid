@@ -22,4 +22,10 @@
     <string name="nav_back">Retour</string>
     <string name="nav_switcher">Sélecteur d’apps</string>
     <string name="nav_output">Sortie multimédia Android</string>
+    <string name="nav_internet">Réglages Internet d’Android</string>
+    <string name="nav_mobile_on">Données mobiles activées</string>
+    <string name="nav_mobile_off">Données mobiles désactivées</string>
+    <string name="airplane_needs_shizuku">Le mode avion d\'Android n\'a pas pu être changé depuis iOS : démarrez Shizuku et autorisez-y iDroid.</string>
+    <string name="wifi_needs_shizuku">Le Wi-Fi d\'Android n\'a pas pu être changé depuis iOS : démarrez Shizuku et autorisez-y iDroid.</string>
+    <string name="data_needs_shizuku">Les données mobiles d\'Android n\'ont pas pu être changées depuis iOS : démarrez Shizuku et autorisez-y iDroid.</string>
 </resources>

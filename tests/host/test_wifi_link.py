@@ -29,6 +29,7 @@ STUBS.update({
         static void leave(int generation) {}
         static void stop() { display = null; }
     """,
+    "dev.idroid.panel.CellularLink": "static void command(android.content.Context c, int order) {}",
     "android.os.Build": "public static class VERSION { public static final int SDK_INT = 36; }",
     "android.os.SystemClock": """
         public static volatile long elapsed = 1_000L;
@@ -268,6 +269,9 @@ STUBS.update({
         static void onWifiLinkStopped() {}
         static boolean isAvailable() { return false; }
         static boolean startWifiScan() { throw new AssertionError(); }
+        interface Joined { void done(boolean joined); }
+        static void joinWifi(android.content.Context c, String s, String t, String k, Joined a) { throw new AssertionError(); }
+        static void switchWifi(android.content.Context c, boolean on) { throw new AssertionError(); }
         static android.net.wifi.WifiInfo getPrivilegedConnectionInfo() { throw new AssertionError(); }
         static java.util.List<android.net.wifi.ScanResult> getPrivilegedWifiScanResults() { throw new AssertionError(); }
     """,

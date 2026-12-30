@@ -31,6 +31,7 @@ public final class PhoneDisplayTest {
                 java.nio.file.Files.deleteIfExists(p);
         }
         if (!new PhoneDisplay(-1, 0).standard()) throw new AssertionError();
+        if (!PhoneDisplay.ios16().spec().equals("1170x2532@3")) throw new AssertionError("ios16");
         if (!new PhoneDisplay(390, 3).mode().equals("1170x2532")) throw new AssertionError();
         if (!new PhoneDisplay(390, 2).mode().equals("780x1688")) throw new AssertionError();
         // On a 20:9 panel, the fixed preset must use the firmware layout at either scale.

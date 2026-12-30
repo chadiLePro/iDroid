@@ -8,6 +8,7 @@
 // Darwin ABI struct layouts and ioctl numbers follow XNU headers (sys/sockio.h,
 // net/if.h, sys/kern_event.h) and observed iOS 27.2.1 (24B156) wifid/configd calls.
 #include "wifi.h"
+#include "cellular.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -209,6 +210,16 @@ struct Shared {
   uint32_t carplay_ipv4_addr = 0;
   uint32_t carplay_ipv4_mask = 0;
   uint64_t last_scan_cmd_ms = 0;
+  bool power_asked = false;     // the guest has set the power since it started
+  bool power_sent_off = false;  // the app was told to turn Wi-Fi off, and has not reported it off yet
+  Join join{};                  // what the app is to join, until it is told
+  uint32_t join_seq = 0;        // its command
+  uint8_t joining_len = 0;      // the network the guest waits for, 0: none
+  uint8_t joining[32]{};
+  uint64_t joining_ms = 0;      // since when
+  bool join_failed = false;     // for ASSOCIATE_RESULT, until the link changes
+  uint64_t client_ms = 0;       // when the app connected
+  uint64_t host_power_ms = 0;   // when Android's Wi-Fi last went on or off
   bool has_latest_scans = false;
   uint32_t latest_scan_seq = 0;
   uint32_t latest_scan_count = 0;
@@ -335,6 +346,31 @@ CarPlayLink carplay_locked() {
   };
   if (!unicast(r.ipv4_addr) || !unicast(r.carplay_peer)) return {};
   return {r.ipv4_addr, r.ipv4_mask, r.carplay_peer, r.carplay_session, g_shared->carplay_epoch, false};
+}
+
+uint64_t steady_ms() {
+  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// Whether a POWER request is the user's, for Android's Wi-Fi to follow. The first one is wifid
+// setting what it had saved, and it sets that again whenever Android's Wi-Fi goes off or on:
+// taken for the user's, it would undo what was just done in Android.
+bool power_for_host_locked(bool on) {
+  const bool first = !g_shared->power_asked;
+  g_shared->power_asked = true;
+  if (first || !g_shared->client_connected || !g_shared->has_report) return false;
+  const bool host_on = g_shared->report.powered && !g_shared->power_sent_off;
+  if (!on) {
+    if (g_shared->guest_off || !host_on) return false;
+    g_shared->power_sent_off = true;
+    return true;
+  }
+  if (host_on) return false;
+  // Back on after the guest's own off is the user's at any time, also before Android is off.
+  if (!g_shared->guest_off && steady_ms() - g_shared->host_power_ms < 5000) return false;
+  g_shared->power_sent_off = false;
+  return true;
 }
 
 uint32_t enqueue_command_locked(CommandOp op, uint32_t arg = 0) {
@@ -826,7 +862,7 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
       return Sys::ok();
     }
     case 21:  // ASSOCIATE_RESULT: 1=success, 2=failure
-      req.req_val = assoc ? 1 : 2;
+      req.req_val = assoc && !(g_shared && g_shared->join_failed) ? 1 : 2;
       return put_req(arg, req);
     case 28:  // LOCALE (1 = FCC/US)
       req.req_val = 1;
@@ -1050,6 +1086,91 @@ bool push_transition_locked(const Report& prev, const Report& now,
   return pushed;
 }
 
+// An ASSOCIATE for another network than Android's is the app's to do. The payload is IO80211's
+// apple80211_assoc_data (16.6.1): u16 auth_upper at 8, u32 ssid_len at 0xc, ssid at 0x10, and the
+// key: u32 length at 0x3c, u32 cipher type at 0x40 (6: the PMK, 10: the password), its bytes at 0x48.
+enum class JoinAnswer { kNotOurs, kSent, kRefused };
+JoinAnswer join_from_guest(const A80211Req& req) {
+  uint8_t p[0x88];
+  if (!g_shared || req.req_len < sizeof p || !trap::copy_in(p, req.req_data, sizeof p)) return JoinAnswer::kNotOurs;
+  uint16_t auth;
+  uint32_t ssid_len, key_len, cipher;
+  memcpy(&auth, p + 8, 2);
+  memcpy(&ssid_len, p + 0xc, 4);
+  memcpy(&key_len, p + 0x3c, 4);
+  memcpy(&cipher, p + 0x40, 4);
+  Join j{};
+  bool known = ssid_len >= 1 && ssid_len <= 32;
+  if (known) {
+    j.ssid_len = static_cast<uint8_t>(ssid_len);
+    memcpy(j.ssid, p + 0x10, ssid_len);
+    // WPA-PSK 4, WPA2-PSK 8 (0x400 with SHA-256, 0x10 with FT), SAE 0x1000 (0x2000 with FT).
+    if (auth == 0) j.security = kSecOpen;
+    else if (auth == 0x1000 || auth == 0x2000) j.security = kSecWpa3Sae;
+    else if (auth == 4 || auth == 8 || auth == 0x10 || auth == 0x400) j.security = kSecWpa2Psk;
+    else known = false;
+  }
+  if (known && j.security != kSecOpen) {
+    if (cipher == 10 && key_len >= 8 && key_len <= 63) {
+      j.key_len = static_cast<uint8_t>(key_len);
+      memcpy(j.key, p + 0x48, key_len);
+    } else if (cipher == 6 && key_len == 32 && j.security == kSecWpa2Psk) {
+      static constexpr char kHex[] = "0123456789abcdef";
+      j.key_len = 64;
+      for (int i = 0; i < 32; ++i) {
+        j.key[2 * i] = kHex[p[0x48 + i] >> 4];
+        j.key[2 * i + 1] = kHex[p[0x48 + i] & 15];
+      }
+    } else {
+      known = false;
+    }
+  }
+  JoinAnswer answer = JoinAnswer::kNotOurs;
+  {
+    shm::Hold hold(g_shared->lock);
+    const Report now = effective_report_locked();
+    const bool same = now.associated && now.ssid_len == ssid_len && ssid_len <= 32 &&
+                      !memcmp(now.ssid, p + 0x10, ssid_len);
+    // wifid joins a network it knows as it starts: Android has already chosen one by then.
+    const bool starting = now.associated && steady_ms() - g_shared->client_ms < 30000;
+    if (!same && !starting && now.powered && g_shared->client_connected && g_shared->has_report) {
+      answer = known ? JoinAnswer::kSent : JoinAnswer::kRefused;
+      if (known) {
+        g_shared->join = j;
+        g_shared->join_seq = enqueue_command_locked(kCmdJoin, j.security);
+        g_shared->joining_len = j.ssid_len;
+        memcpy(g_shared->joining, j.ssid, sizeof j.ssid);
+        g_shared->joining_ms = steady_ms();
+        g_shared->join_failed = false;
+      } else {
+        g_shared->join_failed = true;
+        push_assoc_done_locked(2);
+      }
+    }
+  }
+  wipe(&j, sizeof j);
+  wipe(p, sizeof p);
+  if (answer == JoinAnswer::kSent) shm::futex_wake_all(&g_shared->cmd_wake_gen);
+  if (answer == JoinAnswer::kRefused) shm::futex_wake_all(&g_shared->event_seq);
+  if (answer != JoinAnswer::kNotOurs)
+    logf("ikernel: wifi: the guest picked another network, auth %#x: %s", auth,
+         answer == JoinAnswer::kSent ? "asked Android" : "not one Android can be asked for");
+  return answer;
+}
+
+// The guest's wait for a network is over once Android is on it, or on another one, or gave up.
+bool finish_join_locked(const Report& now) {
+  if (!g_shared->joining_len) return false;
+  const bool there = now.associated && now.ssid_len == g_shared->joining_len &&
+                     !memcmp(now.ssid, g_shared->joining, now.ssid_len);
+  const bool failed = !there && (now.join_failed || steady_ms() - g_shared->joining_ms > 60000);
+  if (!there && !failed) return false;
+  g_shared->joining_len = 0;
+  g_shared->join_failed = failed;
+  if (failed) push_assoc_done_locked(2);
+  return failed;
+}
+
 Sys handle_set_a80211(const A80211Req& req) {
   switch (req.req_type) {
     case 10:   // SCAN_REQ
@@ -1102,8 +1223,8 @@ Sys handle_set_a80211(const A80211Req& req) {
       return Sys::ok();
     }
     case 19: {  // POWER
-      // Android owns the radio, and nothing here turns it off or on. Off is kept for the
-      // guest alone (Shared::guest_off): Settings' switch stays where it was put, and the
+      // Android owns the radio. The app may turn it off or on for the user (kCmdPower), where it
+      // has the privilege. Off is kept for the guest anyway (Shared::guest_off): Settings' switch stays where it was put, and the
       // guest sees no network of Wi-Fi's until it is turned on again. On is whatever
       // Android reports, so it cannot claim a radio that is off.
       // The state is the first of the payload's per-radio states, {version, radio count,
@@ -1119,7 +1240,7 @@ Sys handle_set_a80211(const A80211Req& req) {
       if (!g_shared) return Sys::ok();
       uint32_t en0_addr = 0, en0_mask = 0;
       trap::net_en0_ipv4(&en0_addr, &en0_mask);
-      bool changed = false, notify = false, leave = false;
+      bool changed = false, notify = false, command = false;
       {
         shm::Hold hold(g_shared->lock);
         const Report prev = effective_report_locked();
@@ -1132,7 +1253,11 @@ Sys handle_set_a80211(const A80211Req& req) {
           g_shared->revoked_session = session;
           ++g_shared->carplay_epoch;
           enqueue_command_locked(kCmdLeaveCarPlay, session);
-          leave = true;
+          command = true;
+        }
+        if (power_for_host_locked(on)) {
+          enqueue_command_locked(kCmdPower, on);
+          command = true;
         }
         g_shared->guest_off = !on;
         const auto now_cp = carplay_locked();
@@ -1158,17 +1283,19 @@ Sys handle_set_a80211(const A80211Req& req) {
                                                prev_cp_addr, prev_cp_mask, cp_addr, cp_mask);
         }
       }
-      if (leave) shm::futex_wake_all(&g_shared->cmd_wake_gen);
+      if (command) shm::futex_wake_all(&g_shared->cmd_wake_gen);
       if (changed) {
         shm::futex_wake_all(&g_shared->generation);
         if (notify) shm::futex_wake_all(&g_shared->event_seq);
+        cellular::wifi_power(powered());
         logf("ikernel: wifi: the guest turned Wi-Fi %s", on ? "on" : "off");
       } else if (notify) {
         shm::futex_wake_all(&g_shared->event_seq);
       }
       return Sys::ok();
     }
-    case 20: {  // ASSOCIATE: report current host state
+    case 20: {  // ASSOCIATE: Android's to do, or report current host state
+      if (join_from_guest(req) != JoinAnswer::kNotOurs) return Sys::ok();
       Report r{};
       current(&r);
       if (g_shared && r.powered && r.associated) {
@@ -1198,6 +1325,8 @@ Sys handle_set_a80211(const A80211Req& req) {
       return Sys::ok();
     }
     case 22:  // DISASSOCIATE
+      logf("ikernel: wifi: the guest asked to leave the network");
+      return Sys::ok();
     case 5:   // POWERSAVE
     case 28:  // LOCALE
     case 50:  // COUNTRY_CODE
@@ -1228,6 +1357,7 @@ void set_client_connected(bool connected) {
   bool notify = false;
   {
     shm::Hold hold(g_shared->lock);
+    if (connected && !g_shared->client_connected) g_shared->client_ms = steady_ms();
     g_shared->client_connected = connected;
     if (!connected && g_shared->report.carplay_session) {
       const uint32_t prev_cp_addr = g_shared->carplay_ipv4_addr;
@@ -1423,6 +1553,27 @@ bool next_command(uint32_t after_seq, Command* out, uint32_t* new_cursor) {
   return true;
 }
 
+bool ask_cellular(uint32_t arg) {
+  if (!g_shared) return false;
+  {
+    shm::Hold hold(g_shared->lock);
+    if (!g_shared->client_connected) return false;
+    enqueue_command_locked(kCmdCellular, arg);
+  }
+  shm::futex_wake_all(&g_shared->cmd_wake_gen);
+  return true;
+}
+
+bool take_join(uint32_t seq, Join* out) {
+  if (!g_shared) return false;
+  shm::Hold hold(g_shared->lock);
+  if (!seq || g_shared->join_seq != seq) return false;
+  *out = g_shared->join;
+  g_shared->join = {};
+  g_shared->join_seq = 0;
+  return true;
+}
+
 bool wait_for_report_until(std::chrono::steady_clock::time_point deadline) {
   using Clock = std::chrono::steady_clock;
   while (g_shared->generation.load(std::memory_order_acquire) == 0) {
@@ -1499,6 +1650,8 @@ void report(const Report& r) {
         reply = true;
       }
     }
+    if (!first && !g_shared->report.powered != !r.powered) g_shared->host_power_ms = steady_ms();
+    if (!r.powered) g_shared->power_sent_off = false;
     g_shared->report = r;
     if (block || !g_shared->client_connected) {
       g_shared->report.carplay_peer = 0;
@@ -1517,6 +1670,8 @@ void report(const Report& r) {
 
     g_shared->generation.fetch_add(1, std::memory_order_release);
 
+    if (link_differs(prev, now_eff)) g_shared->join_failed = false;
+    const bool join_over = finish_join_locked(now_eff);
     if (!first) {
       notify_events = push_transition_locked(prev, now_eff, prev_eff_addr, prev_eff_mask,
                                              eff_addr, eff_mask, prev_cp_addr, prev_cp_mask,
@@ -1529,7 +1684,9 @@ void report(const Report& r) {
         notify_signal = true;
       }
     }
+    notify_events |= join_over;
   }
+  cellular::wifi_power(powered());
   shm::futex_wake_all(&g_shared->generation);
   if (notify_events || notify_signal) shm::futex_wake_all(&g_shared->event_seq);
 

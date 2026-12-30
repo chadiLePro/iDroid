@@ -53,6 +53,11 @@ import dev.idroid.panel.CameraSelection.Request;
 /** Foreground Android endpoint for the guest capture service's camera streams. */
 final class CameraLink implements Closeable {
     static final String ENABLED = "iphone_camera_enabled";
+
+    /** iOS 16's camera is new and shares a process with its sound: off until it is asked for. */
+    static boolean enabled(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(ENABLED, !Gpu.cpuOnlySystem(c));
+    }
     static final String HAS_WIDE = "camera_has_ultra_wide";
     static final String PREFER_WIDE = "iphone_prefer_ultra_wide";
     static final int REQUEST = 71;
@@ -1034,8 +1039,11 @@ final class CameraLink implements Closeable {
             lowers[i] = ranges[i].getLower();
             uppers[i] = ranges[i].getUpper();
         }
+        Log.i("iDroid", "Camera rates at " + preview + ": " + java.util.Arrays.toString(ranges) +
+                ", shortest frame " + minDur + " ns");
+        // iOS 16 leaves an 8 GB phone more room than iOS 27: it may have 60 there too.
         return CameraSelection.advertisedMaxFrameRate(
-                constrainedMemory(context), lowers, uppers, minDur, pairedYuvStillDur);
+                constrainedMemory(context) && !Gpu.cpuOnlySystem(context), lowers, uppers, minDur, pairedYuvStillDur);
     }
 
     private android.util.Range<Integer> resolveFpsRange(CameraCharacteristics info, Size preview,

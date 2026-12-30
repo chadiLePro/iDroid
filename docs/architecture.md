@@ -391,6 +391,21 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   as XYZ, and `ikernel` reports them as ambient light events in colour space 1. True Tone
   follows them; without a colour sensor the light is taken for daylight and True Tone leaves
   the screen as it is.
+- **Proximity and air pressure (`Surroundings.java`).** iOS 16's `backboardd` turns the `prox`
+  service (0xFF00, 8, `Placement` 1) on and off by a detection mode, `DetectionMode` or
+  `ProxDetectionMode` within `HostStateNotification`, not by `ReportInterval`. While it is not 0
+  Android's proximity sensor is on, and near is the event's mask 0x40. `locationd` reads the
+  `pressure` service (0x20, 0x31) in hPa, and its temperature in hundredths of a degree from
+  `PRESSURE_TEMP`, for which Android gives nothing: 25 °C.
+- **Steps (`Steps.java`).** iOS 16's `locationd` has them from the motion coprocessor, a HID
+  service (0xFF0C, 1) whose vendor-defined events are the coprocessor's messages: `ikernel` makes
+  only the step count (type 3, 119 bytes). The history, `CMPedometer` and Health are iOS's own.
+  `locationd` counts from the first total it sees, so each report comes after the one before it
+  again. Steps taken with iDroid closed on the same day are told at the next start, a minute
+  after the connection. The length of a step is an average one.
+- **Wallpaper parallax (`guest/panel/Parallax16.c`).** iOS 16 tells every poster that parallax
+  is disallowed. A library in its SpringBoard draws the wallpaper's views 10% larger and gives
+  them UIKit's motion effects. `ikernel` leaves it out when SpringBoard keeps starting.
 - **Display colour (`ColorTransform.java`, `gpu-host`).** The matrix CoreBrightness gives
   the display for Night Shift and True Tone (`IOMobileFramebufferSetMatrix`, the framebuffer
   client's selector 55) goes both to the GPU host (`kDisplayColor`) and to clients of the
@@ -489,7 +504,11 @@ iOS stops guest scans, the guest's GATT client and guest headset playback. Andro
 other connections stay on.
 The firmware remembers the iOS switch across restarts.
 
-With iPhone14,7 on 24B156, `--bluetooth-socket` publishes the radio module in
+On iOS 16 (20G81) the switch in Settings also moves the phone's own Bluetooth, through Shizuku:
+the controller tells the panel with `O` when a running `bluetoothd` closes it. The audio pipe uses
+that system's shared memory layout (version 15) and its audio server, `mediaserverd`.
+
+With iPhone14,7 on 24B156 or 20G81, `--bluetooth-socket` publishes the radio module in
 IOKit and selects the firmware's virtual H4 transport only for `bluetoothd`.
 Safe mode and unsupported devices keep the idle VM path. The stock daemon
 handles apps and their iOS permissions. On this build, Settings uses Classic

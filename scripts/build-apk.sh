@@ -46,7 +46,13 @@ fi
 command -v zip >/dev/null || { echo "build-apk.sh: no zip: it packs the APK (install zip, or zip.exe on Windows)"; exit 1; }
 rm -rf "$O" && mkdir -p "$O/classes" "$O/hidden-classes" "$O/dex" "$O/gen"
 "$AAPT2" compile --dir app/res -o "$O/res.zip"
+# This branch ships the iOS 16 build as its own app, "iDroid 16", so it installs alongside the
+# stock iDroid. --rename-manifest-package gives the APK the dev.idroid.panel16 applicationId while
+# keeping the R class and component classes in dev.idroid.panel (the manifest's declared package),
+# so no source moves. The FileProvider authorities and the settings taskAffinity were made unique
+# in the manifest (…panel16.*) so both apps can be installed at once.
 "$AAPT2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
+  --rename-manifest-package dev.idroid.panel16 \
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
 if [ -d app/hidden-api ]; then
   javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/hidden-classes" $(find app/hidden-api -name '*.java')
@@ -86,6 +92,11 @@ mkdir -p "$O/lib/arm64-v8a"
 NDK="${ANDROID_NDK:-$SDK/ndk/29.0.14206865}"
 CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1)/bin/aarch64-linux-android29-clang"
 STRIP="$(dirname "$CC")/llvm-strip"
+# iOS 16's wallpapers as PNG (tools/heicpng/build.sh makes it, with libheif and libde265).
+if [ -f build/android/heicpng ]; then
+  "$STRIP" -o "$O/lib/arm64-v8a/libheicpng.so" build/android/heicpng
+  (cd "$O" && zip -q base.apk lib/arm64-v8a/libheicpng.so)
+fi
 # ikernel without its debug information, most of its size. Its symbols stay: they name the
 # functions of the host frames it logs (kernel/signals.cpp); build/android/ikernel has the lines.
 "$STRIP" --strip-debug -o "$O/lib/arm64-v8a/libikernel.so" build/android/ikernel
@@ -176,6 +187,11 @@ if command -v go >/dev/null; then
 else
   echo "build-apk.sh: no Go: the app cannot prepare a downloaded firmware"
 fi
+if [ -f "$O/lib/arm64-v8a/libheicpng.so" ]; then
+  mkdir -p "$O/assets"
+  cat build/android/heicpng-LICENSES.txt >> "$O/assets/NOTICES.txt"
+  (cd "$O" && zip -q base.apk assets/NOTICES.txt)
+fi
 # The GPU host library statically links third-party components (jemalloc).
 if [ -f "$O/lib/arm64-v8a/libreims_vgpu.so" ]; then
   if [ ! -s build/gpu/host/LICENSES.txt ]; then
@@ -252,6 +268,24 @@ for daemon in build/guest-daemon/idroid-daemon \
   fi
 done
 (cd "$O" && zip -q -r base.apk assets/daemons)
+if [ -f build/guest-cellular16/idroid-cellular ]; then
+  mkdir -p "$O/assets/daemons-ios16"
+  cp build/guest-cellular16/idroid-cellular "$O/assets/daemons-ios16/"
+  [ ! -f build/guest-cellular16/idroid-commcenter ] || cp build/guest-cellular16/idroid-commcenter "$O/assets/daemons-ios16/"
+  if [ -f build/guest-parallax16/idroid-parallax16.dylib ]; then
+    cp build/guest-parallax16/idroid-parallax16.dylib "$O/assets/daemons-ios16/"
+  else
+    echo "build-apk.sh: no build/guest-parallax16: iOS 16's wallpaper will not follow the phone's tilt"
+  fi
+  if [ -f build/guest-battery16/idroid-battery16.dylib ]; then
+    cp build/guest-battery16/idroid-battery16.dylib "$O/assets/daemons-ios16/"
+  else
+    echo "build-apk.sh: no build/guest-battery16: iOS 16's Settings will not show Android's battery data"
+  fi
+  (cd "$O" && zip -q -r base.apk assets/daemons-ios16)
+else
+  echo "build-apk.sh: no build/guest-cellular16/idroid-cellular: iOS 16 will show no mobile signal"
+fi
 if [ -f build/guest-daemon/idroid-daemon-tvos ]; then
   mkdir -p "$O/assets/daemons-tv"
   cp build/guest-daemon/idroid-daemon-tvos "$O/assets/daemons-tv/idroid-daemon"

@@ -38,16 +38,21 @@ final class VideoDecoderLink implements Closeable {
     private static final int EOS = MediaCodec.BUFFER_FLAG_END_OF_STREAM;
     private static final int PAUSE_MS = 5 * 60 * 1000;
     private final File path;
+    /** Which system asks: its codecs and how many videos it plays at once. */
+    enum Guest { PHONE, IOS16, MAC }
     private final boolean mac;
+    private final int sessions;
     private final int available;
     private LocalSocket bound;
     private final HashSet<LocalSocket> current = new HashSet<>(); // guarded by this
     private volatile boolean closed;
 
-    VideoDecoderLink(File path, boolean mac) {
+    VideoDecoderLink(File path, Guest guest) {
         this.path = path;
-        this.mac = mac;
-        available = Build.VERSION.SDK_INT >= 29 ? capabilities(mac) : 0;
+        mac = guest == Guest.MAC;
+        // On iOS 16 a feed keeps the next video ready while one plays.
+        sessions = guest == Guest.IOS16 ? 4 : mac ? 2 : 1;
+        available = Build.VERSION.SDK_INT >= 29 ? capabilities(guest) : 0;
     }
 
     boolean supportsFlag(String flag) {
@@ -65,15 +70,15 @@ final class VideoDecoderLink implements Closeable {
     // Keep the AVC marker and socket names when reattaching to an existing boot.
     private static final String ENABLED = "avc.enabled";
 
-    static VideoDecoderLink forBoot(File home, java.util.List<String> requested, boolean mac) {
+    static VideoDecoderLink forBoot(File home, java.util.List<String> requested, Guest guest) {
         File marker = new File(home, ENABLED);
         marker.delete();
         if (requested.isEmpty()) return null;
-        VideoDecoderLink link = listen(home, mac);
+        VideoDecoderLink link = listen(home, guest);
         if (link != null) {
-            // macOS queries VT's hardware registrations before creating
+            // macOS and iOS 16 query VT's hardware registrations before creating
             // a factory. Do not register codecs available only in software.
-            if (mac) requested.removeIf(flag -> !link.supportsFlag(flag));
+            if (guest != Guest.PHONE) requested.removeIf(flag -> !link.supportsFlag(flag));
             if (requested.isEmpty()) {
                 link.close();
                 return null;
@@ -89,13 +94,13 @@ final class VideoDecoderLink implements Closeable {
         return link;
     }
 
-    static VideoDecoderLink reattach(File home, boolean mac) {
-        return new File(home, ENABLED).isFile() ? listen(home, mac) : null;
+    static VideoDecoderLink reattach(File home, Guest guest) {
+        return new File(home, ENABLED).isFile() ? listen(home, guest) : null;
     }
 
-    private static VideoDecoderLink listen(File home, boolean mac) {
+    private static VideoDecoderLink listen(File home, Guest guest) {
         try {
-            VideoDecoderLink link = new VideoDecoderLink(new File(home, "avc.sock"), mac);
+            VideoDecoderLink link = new VideoDecoderLink(new File(home, "avc.sock"), guest);
             link.start();
             return link;
         } catch (IOException | RuntimeException e) {
@@ -156,7 +161,7 @@ final class VideoDecoderLink implements Closeable {
                     // The macOS wallpaper player prepares the next loop while
                     // the current one is still playing. Never queue a new
                     // request behind a paused player.
-                    if (closed || current.size() >= (mac ? 2 : 1)) {
+                    if (closed || current.size() >= sessions) {
                         peer.close();
                         continue;
                     }
@@ -213,13 +218,15 @@ final class VideoDecoderLink implements Closeable {
     // The factory runs before the stream headers are available. Only offer HEVC
     // when both Main and Main 10 can be served. A missing capability keeps the
     // guest factory in charge. The actual stream is checked again in decoder().
-    private static int capabilities(boolean mac) {
+    private static int capabilities(Guest guest) {
         boolean avc = supports(MediaFormat.MIMETYPE_VIDEO_AVC, false);
         boolean main = Build.VERSION.SDK_INT >= 33 && supports(MediaFormat.MIMETYPE_VIDEO_HEVC, false);
         int mask = AvcProtocol.admission(avc, main, main && supports(MediaFormat.MIMETYPE_VIDEO_HEVC, true));
-        if (mac) {
+        if (guest == Guest.MAC) {
             mask |= AvcProtocol.SURFACES;
             if ((mask & AvcProtocol.HEVC) != 0) mask |= AvcProtocol.AERIAL;
+        }
+        if (guest != Guest.PHONE) {
             if (supports(MediaFormat.MIMETYPE_VIDEO_VP9, false)) mask |= AvcProtocol.VP9;
             if (supports(MediaFormat.MIMETYPE_VIDEO_AV1, false)) mask |= AvcProtocol.AV1;
         }

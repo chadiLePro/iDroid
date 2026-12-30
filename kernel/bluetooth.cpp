@@ -25,8 +25,10 @@
 
 namespace idroid::bluetooth {
 
+// 20G81's bluetoothd (iOS 16.6.1) has the same transport and driver names, open flags and startup
+// commands. It has no idle fallback: without a controller launchd restarts it without end.
 bool supported(const char* machine, const char* build, const char* socket) {
-  return !strcmp(machine, "iPhone14,7") && !strcmp(build, "24B156") &&
+  return !strcmp(machine, "iPhone14,7") && (!strcmp(build, "24B156") || !strcmp(build, "20G81")) &&
          socket && *socket == '/' && strlen(socket) < sizeof(sockaddr_un::sun_path);
 }
 
@@ -46,6 +48,8 @@ struct Controller {
   bool enhanced_complete = false, listed = false;
   uint8_t filter[7]{};
   Clock::time_point inquiry = never;
+  uint16_t unknown[48]{};  // told once each, until a reset
+  unsigned unknowns = 0;
 
   // Command Complete contains one status byte followed by at most 251
   // bytes of return parameters.
@@ -265,7 +269,13 @@ struct Controller {
       case 0xfe3b:
         if (required(1)) event[2] += 248;
         break;
-      default: status = 1;  // Unknown HCI Command
+      default:
+        status = 1;  // Unknown HCI Command
+        if (note && std::find(unknown, unknown + unknowns, opcode) == unknown + unknowns &&
+            unknowns < std::size(unknown)) {
+          unknown[unknowns++] = opcode;
+          note("a command this controller does not have", opcode);
+        }
     }
     return 3u + event[2];
   }
@@ -805,6 +815,8 @@ void* serve(void* opaque) {
   // up Android's permission UI. The panel also ignores this notice at boot.
   int power = connect_panel('P');
   if (power >= 0) close(power);
+  if (note) note("on", 0);
+  bool off = false;
   int scan = -1, inquiry = -1, visibility = -1, accessory = -1;
   bool offered = false, waiting = false;
   ClassicPairing classic;
@@ -923,6 +935,8 @@ void* serve(void* opaque) {
     size_t need = have < 4 ? 4 : 4 + packet[3] + (packet[0] == 2);
     ssize_t n = read(commands, packet + have, need - have);
     if (n < 0 && errno == EINTR) continue;
+    // Closed by a bluetoothd that goes on: this thread ends with one that exits.
+    off = n == 0;
     if (n <= 0) break;
     have += n;
     if (packet[0] == 2) {
@@ -1032,6 +1046,8 @@ void* serve(void* opaque) {
   if (accessory >= 0) close(accessory);
   if (visibility >= 0) close(visibility);
   central.reset();
+  if (note) note(off ? "off" : "ended", 0);
+  if (off && power_notices && (power = connect_panel('O')) >= 0) close(power);
   close(commands);
   close(events);
   return nullptr;

@@ -350,3 +350,6 @@ kOrientation = 5
 kAmbientLight = 6
 kCompassMotion = 7
 kLocation = 8
+kProximity = 9
+kPressure = 10
+kSteps = 11

@@ -176,6 +176,10 @@ final class Installer {
                 // The daemon would refuse this too, but only after copying it into the inbox.
                 failure = incomplete;
             } else {
+                if (Gpu.cpuOnlySystem(c)) {
+                    int programs = AdhocSignature.all(new File(part, "Payload"));
+                    Log.i(TAG, "IPA: took the certificates out of " + programs + " programs");
+                }
                 // 先记录等待状态再发布完整目录，避免覆盖客体刚写回的结果。
                 store.save(job, "waiting", "");
                 if (!part.renameTo(new File(inbox, job.id))) throw new IOException("Cannot publish IPA");

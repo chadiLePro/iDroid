@@ -44,6 +44,9 @@ public final class PrivilegeRootServer extends Binder {
     static final int CODE_WIFI_CONNECTION_INFO = IBinder.FIRST_CALL_TRANSACTION + 3; // 4
     static final int CODE_SHUTDOWN = IBinder.FIRST_CALL_TRANSACTION + 4; // 5
 
+    static final int CODE_WIFI_POWER = IBinder.FIRST_CALL_TRANSACTION + 5; // 6
+    static final int CODE_MOBILE_DATA = IBinder.FIRST_CALL_TRANSACTION + 6; // 7
+
     /** Public no-arg constructor required by Shizuku UserService. */
     public PrivilegeRootServer() {
         attachInterface(null, DESCRIPTOR);
@@ -75,6 +78,24 @@ public final class PrivilegeRootServer extends Binder {
             boolean ok = false;
             try {
                 ok = performWifiScan();
+            } finally {
+                Binder.restoreCallingIdentity(ident);
+            }
+            if (reply != null) {
+                reply.writeNoException();
+                reply.writeInt(ok ? 1 : 0);
+            }
+            return true;
+        }
+        if (code == CODE_WIFI_POWER || code == CODE_MOBILE_DATA) {
+            data.enforceInterface(DESCRIPTOR);
+            String state = data.readInt() != 0 ? "enable" : "disable";
+            boolean ok = false;
+            long ident = Binder.clearCallingIdentity();
+            try {
+                ok = new ProcessBuilder("/system/bin/svc", code == CODE_WIFI_POWER ? "wifi" : "data", state)
+                        .redirectErrorStream(true).start().waitFor() == 0;
+            } catch (java.io.IOException | InterruptedException ignored) {
             } finally {
                 Binder.restoreCallingIdentity(ident);
             }

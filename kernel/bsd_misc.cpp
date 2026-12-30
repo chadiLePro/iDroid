@@ -195,6 +195,24 @@ void persona_fill(uint8_t* info, uint32_t id, int32_t type, uint32_t uid, const 
   memcpy(info + 344, &uid, 4);  // uid
 }
 
+constexpr char kPresetPersonaName[] = "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5";
+
+// Whether `info` is the personal persona made below, before usermanagerd gave its own.
+bool persona_is_preset(const uint8_t* info) {
+  return !strncmp(reinterpret_cast<const char*>(info + 88), kPresetPersonaName, 256);
+}
+
+// iOS 16's usermanagerd keeps a unique string of its own for the personal persona, in its
+// manifest, and gives it to the kernel only where the kernel has no persona of that id. With
+// the preset's string in its place, containermanagerd does not know the user of a request
+// made with a voucher, and answers with nothing: Shortcuts, Translate, Books and Podcasts end
+// for want of their app group's container. So usermanagerd is told that there is none, and
+// what it registers then replaces the preset (persona_call).
+bool persona_from_usermanagerd() {
+  static const bool ios16 = identity::os_major() < 17 && identity::phone();
+  return ios16 && std::string_view(g_exe_path).ends_with("/usermanagerd");
+}
+
 PersonaTable* personas() {
   if (!g_personas) {
     g_personas = static_cast<PersonaTable*>(proc::shared_slot("personas", sizeof(PersonaTable)));
@@ -206,7 +224,7 @@ PersonaTable* personas() {
       // usermanagerd derives uid 501's personal persona unique string as this UUID and skips
       // kpersona_palloc when id 1000 already exists; containermanagerd validates queries by it.
       persona_fill(g_personas->info[0], 1000, 5 /*PERSONA_DEFAULT*/, 501,
-                   "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
+                   kPresetPersonaName);
       persona_fill(g_personas->info[1], kPresetProxyPersona, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
       g_personas->n = 2;
       g_personas->next_id = 2;
@@ -293,8 +311,17 @@ Sys persona_call(Ctx& c, const uint64_t* a) {
       uint32_t id;
       {
         shm::Hold h(t->lock);
-        if (t->n >= 64) return Sys::fail(d::EINVAL_);
         memcpy(&id, info + 4, 4);
+        if (id == 1000 && info[88] && persona_from_usermanagerd()) {
+          for (int i = 0; i < t->n; ++i) {
+            if (id_of_buf(t->info[i]) != id || !persona_is_preset(t->info[i])) continue;
+            if (a[3] && !copy_out(a[3], &id, 4)) return Sys::fail(d::EFAULT_);
+            memcpy(t->info[i], info, sizeof info);
+            logf("ikernel: iOS 16 personal persona is usermanagerd's");
+            return Sys::ok(0);
+          }
+        }
+        if (t->n >= 64) return Sys::fail(d::EINVAL_);
         const bool picked = (id == 0 || id == 0xffffffffu);
         if (picked) id = 1000 + t->next_id;  // PERSONA_ID_NONE: kernel picks
         memcpy(info + 4, &id, 4);
@@ -351,6 +378,7 @@ Sys persona_call(Ctx& c, const uint64_t* a) {
           }
         }
       }
+      if (found && id == 1000 && persona_from_usermanagerd() && persona_is_preset(snap)) found = false;
       if (!found) return Sys::fail(d::ESRCH_);
       if (a[2] && !copy_out(a[2], snap, sizeof snap)) return Sys::fail(d::EFAULT_);
       return Sys::ok(0);

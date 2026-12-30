@@ -405,6 +405,7 @@ namespace identity {
 static bool g_mac = false;
 bool ios() { return !g_mac; }
 bool mac() { return g_mac; }
+int os_major() { return 27; }
 }  // namespace identity
 
 namespace iokit {

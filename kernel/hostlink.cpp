@@ -953,6 +953,7 @@ void* battery_main(void*) {
       // Each record is its magic, then a body whose size the magic gives.
       static_assert(sizeof(cellular::Report) >= sizeof(sensors::Report));
       static_assert(sizeof(cellular::Report) >= sizeof(battery::Report));
+      static_assert(sizeof(cellular::Report) >= sizeof(cellular::Usage));
       uint8_t record[4 + sizeof(cellular::Report)];
       size_t have = 0, need = 4;
       while (true) {
@@ -965,8 +966,11 @@ void* battery_main(void*) {
         memcpy(&magic, record, 4);
         if (need == 4) {
           if (magic == kBatteryMagic) need += sizeof(battery::Report);
+          else if (magic == battery::kHealthMagic) need += sizeof(battery::Health);
           else if (magic == kLocationMagic) need += sizeof(sensors::Report);
           else if (magic == cellular::kMagic) need += sizeof(cellular::Report);
+          else if (magic == cellular::kSettingsMagic) need += sizeof(uint32_t);
+          else if (magic == cellular::kUsageMagic) need += sizeof(cellular::Usage);
           else break;
           continue;
         }
@@ -976,10 +980,22 @@ void* battery_main(void*) {
           battery::Report reading;
           memcpy(&reading, record + 4, sizeof reading);
           if (valid_battery_report(reading)) battery::report(reading);
+        } else if (magic == battery::kHealthMagic) {
+          battery::Health health;
+          memcpy(&health, record + 4, sizeof health);
+          battery::health(health);
         } else if (magic == kLocationMagic) {
           sensors::Report report;
           memcpy(&report, record + 4, sizeof report);
           sensors::report_location(report);
+        } else if (magic == cellular::kUsageMagic) {
+          cellular::Usage usage;
+          memcpy(&usage, record + 4, sizeof usage);
+          cellular::usage(usage);
+        } else if (magic == cellular::kSettingsMagic) {
+          uint32_t settings;
+          memcpy(&settings, record + 4, sizeof settings);
+          cellular::settings(settings);
         } else {
           cellular::Report report;
           memcpy(&report, record + 4, sizeof report);
@@ -1059,6 +1075,18 @@ void run_wifi_client_session(int fd, int wake, uint32_t* cmd_cursor) {
     uint32_t next_seq = *cmd_cursor;
     while (wifi::next_command(*cmd_cursor, &cmd, &next_seq)) {
       *cmd_cursor = next_seq;
+      if (cmd.op == wifi::kCmdJoin) {
+        struct {
+          wifi::Command cmd;
+          wifi::Join join;
+        } both{cmd, {}};
+        static_assert(sizeof both == sizeof cmd + sizeof(wifi::Join));
+        if (!wifi::take_join(cmd.seq, &both.join)) continue;  // another was picked since
+        const bool sent = write_all(fd, &both, sizeof both);
+        wifi::wipe(&both, sizeof both);
+        if (!sent) return false;
+        continue;
+      }
       if (!write_all(fd, &cmd, sizeof cmd)) return false;
     }
     return true;

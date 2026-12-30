@@ -162,6 +162,14 @@ final class MotionAxes {
         return us >= IDLE_US && fifo > 1 && maxDelayUs > 0 && maxDelayUs <= 100_000 ? 100_000 : 0;
     }
 
+    /**
+     * Whether a sensor registered at `registered` us may stay so for a while when iOS asks for `us`:
+     * only down to a rate RateGate thins to, so that iOS gets no more samples than it asked for.
+     */
+    static boolean mayWait(int registered, int us) {
+        return registered != 0 && us > registered && us >= IDLE_US;
+    }
+
     static final class RateGate {
         private long previous, sent = -1, recentStep;
 

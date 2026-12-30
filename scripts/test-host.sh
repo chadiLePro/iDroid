@@ -90,6 +90,11 @@ HOST_TESTS="
   sensorstest
   batterytest
   cellulartest
+  cellular16test
+  cellular16daemontest
+  commcenter16test
+  parallax16test
+  battery16test
   msgtest
   psettest
   kcdatatest
@@ -168,6 +173,7 @@ HOST_TESTS="
   semopentest
   freadlinktest
   displayrefreshtest
+  vsyncclocktest
   displaygatetest
   displayeventstest
   displaygeometrytest
@@ -304,7 +310,7 @@ if [ -x "$CXX" ]; then
   link_test fileporttest   -Wl,-z,separate-code tests/host/fileporttest.cpp "$OBJ/fileport.o" "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
   link_test audiolinktest  tests/host/audiolinktest.cpp "$OBJ/hostlink.o"
   link_test torchtest      -Wl,-z,separate-code tests/host/torchtest.cpp "$OBJ/torch.o" "$OBJ/hostlink.o" "$OBJ/shm.o" "$OBJ/counter.o"
-  link_test wifitest       -Wl,-z,separate-code tests/host/wifitest.cpp "$OBJ/wifi.o" "$OBJ/hostlink.o" "$OBJ/shm.o" "$OBJ/counter.o"
+  link_test wifitest       -Wl,-z,separate-code tests/host/wifitest.cpp "$OBJ/wifi.o" "$OBJ/cellular.o" "$OBJ/hostlink.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test sensorstest    tests/host/sensorstest.cpp "$OBJ/sensors.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test batterytest    tests/host/batterytest.cpp kernel/battery.cpp "$OBJ/shm.o" "$OBJ/counter.o"
   link_test cellulartest   tests/host/cellulartest.cpp "$OBJ/cellular.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
@@ -384,6 +390,7 @@ if [ -x "$CXX" ]; then
   link_test semopentest    tests/host/semopentest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
   link_test freadlinktest  tests/host/freadlinktest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
   link_test displayrefreshtest tests/host/displayrefreshtest.cpp
+  link_test vsyncclocktest tests/host/vsyncclocktest.cpp
   link_test displaygatetest tests/host/displaygatetest.cpp
   link_test displayeventstest tests/host/displayeventstest.cpp
   # The app's display code, included whole; section GC drops its JNI entry points, and the
@@ -523,6 +530,10 @@ if [ "$TARGET" = local ] && [ ! -x build/host/cellulartest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/cellulartest.cpp kernel/cellular.cpp kernel/shm.cpp kernel/counter.cpp kernel/log.cpp -o build/host/cellulartest
 fi
+for c in cellular16test cellular16daemontest commcenter16test parallax16test battery16test; do
+  [ "$TARGET" = local ] || break
+  "${CC_HOST:-cc}" -std=gnu11 -O1 -fno-builtin -Wall "tests/host/$c.c" -o "build/host/$c"
+done
 if [ "$TARGET" = local ] && [ ! -x build/host/memobjsnapshotpintest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -703,7 +714,7 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/wifitest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    tests/host/wifitest.cpp kernel/wifi.cpp kernel/hostlink.cpp kernel/shm.cpp kernel/counter.cpp -o build/host/wifitest
+    tests/host/wifitest.cpp kernel/wifi.cpp kernel/cellular.cpp kernel/hostlink.cpp kernel/shm.cpp kernel/counter.cpp -o build/host/wifitest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/commpagetest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
@@ -796,6 +807,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/displayrefreshtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/displayrefreshtest.cpp -o build/host/displayrefreshtest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/vsyncclocktest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    tests/host/vsyncclocktest.cpp -o build/host/vsyncclocktest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/displaygatetest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \

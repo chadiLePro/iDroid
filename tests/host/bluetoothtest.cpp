@@ -52,6 +52,7 @@ int main() {
   signal(SIGPIPE, SIG_IGN);
   assert(!socket_path && daemon("/usr/sbin/bluetoothd") && !daemon("/tmp/bluetoothd"));
   assert(supported("iPhone14,7", "24B156", "/tmp/bt"));
+  assert(supported("iPhone14,7", "20G81", "/tmp/bt"));
   assert(!supported("iPad14,1", "24B156", "/tmp/bt"));
   assert(!supported("iPhone14,7", "other", "/tmp/bt"));
   assert(!supported("iPhone14,7", "24B156", nullptr));
@@ -617,6 +618,26 @@ int main() {
   wireless_iap = false;
   assert(ready(rx) && read(rx, &byte, 1) == 0);
   close(rx);
+  // iOS 16: the app hears that it was turned off, and the log of each unknown command once.
+  power_notices = true;
+  static std::atomic<int> notes{0}, unknowns{0};
+  note = [](const char*, unsigned op) { ++(op ? unknowns : notes); };
+  tx = open_endpoint(true, O_WRONLY);
+  rx = open_endpoint(false, O_RDONLY);
+  power_on();
+  command(0xfd99, {}, 1);
+  command(0xfd99, {}, 1);
+  assert(unknowns == 1);
+  close(tx);
+  assert(ready(server));
+  int notice = accept(server, nullptr, nullptr);
+  char letter = 0;
+  assert(notice >= 0 && ready(notice) && read(notice, &letter, 1) == 1 && letter == 'O');
+  close(notice);
+  assert(ready(rx) && read(rx, &byte, 1) == 0 && notes == 2);
+  close(rx);
+  power_notices = false;
+  note = nullptr;
   tx = open_endpoint(true, O_WRONLY);
   rx = open_endpoint(false, O_RDONLY);
   power_on();

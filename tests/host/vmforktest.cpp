@@ -43,6 +43,7 @@ void logf(const char* fmt, ...) {
 
 namespace identity {
 bool mac() { return false; }
+int os_major() { return 27; }
 }  // namespace identity
 
 namespace memobj {

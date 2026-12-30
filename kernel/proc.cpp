@@ -67,6 +67,55 @@
 #include "vm.h"
 
 namespace idroid {
+
+namespace {
+// iOS 16 bring-up: which programs start, and where the display's two (backboardd, which
+// composites, and SpringBoard, which draws the Home Screen) are 75 s into their run: every
+// thread's guest pc and frames (dump_guest_threads), with their unimplemented calls logged.
+void* ios16_dump_later(void*) {
+  sleep(75);
+  logf("ikernel: iOS 16 threads of pid %d:", proc::self_pid());
+  kill(getpid(), kDumpSignal);
+  return nullptr;
+}
+
+// The App Store and the daemons it asks for its catalogue, and the apps that end for want of
+// their app group's container, with the daemon that makes those.
+bool failure_logged(std::string_view path) {
+  return path.ends_with("/Shortcuts") || path.ends_with("/Books") ||
+         path.ends_with("/SequoiaTranslator") || path.ends_with("/AppStore") || path.ends_with("/appstored") || path.ends_with("/amsaccountsd") ||
+         path.ends_with("/itunesstored") || path == "/usr/libexec/idroid-daemon" ||
+         path == "/usr/libexec/lsd" || path == "/usr/libexec/installd" ||
+         path.ends_with("/healthd") || path.ends_with("/Fitness") || path.ends_with("/Health");
+}
+
+void ios16_watch(const char* base, const char* path) {
+  logf("ikernel: iOS 16 exec pid %d %s", proc::self_pid(), path);
+  const bool display = !strcmp(base, "backboardd") || !strcmp(base, "SpringBoard");
+  if (display) proc::g_stderr_to_log = true;  // their exceptions
+  // Why the App Store shows no catalogue, or an app has no container: what they say (B_write).
+  if (failure_logged(path)) {
+    proc::g_stderr_to_log = true;
+    proc::g_stderr_errors = true;
+  }
+  // The rest costs time where it is not read: it is for `--log missing` (ikernel.args).
+  if (!log_on(Log::kMissing)) return;
+  // The store's daemon and app: their address space changes, for a heap that something
+  // else writes, and what they ask for that is missing.
+  if (!strcmp(base, "itunesstored") || !strcmp(base, "AppStore") || !strcmp(base, "appstored") ||
+      !strcmp(base, "amsaccountsd") || !strcmp(base, "trustd") || !strcmp(base, "MobileSafari") ||
+      !strcmp(base, "com.apple.WebKit.WebContent") || !strcmp(base, "com.apple.WebKit.Networking") ||
+      !strcmp(base, "SafariViewService")) {
+    g_log_mask |= static_cast<uint32_t>(Log::kVm);
+    proc::g_stderr_to_log = true;
+    proc::g_stderr_errors = true;
+    return;
+  }
+  if (!display) return;
+  pthread_t t;
+  if (create_host_thread(&t, nullptr, ios16_dump_later, nullptr) == 0) pthread_detach(t);
+}
+}  // namespace
 extern char g_exe_path[1024];
 }
 
@@ -84,6 +133,8 @@ const char* g_p_core_programs = nullptr;
 const char* g_e_core_programs = nullptr;
 bool g_packages_enabled = false;
 bool g_tweaks_enabled = false;
+bool g_stderr_to_log = false;
+bool g_stderr_errors = false;
 const char* g_panel_env = nullptr;
 namespace {
 
@@ -294,6 +345,8 @@ struct Table {
   std::atomic<pid_t> panel_resume_skip_pid;    // host PID already warming locally (avoid double warm)
   std::atomic<uint32_t> sb_tweak_crashes;  // consecutive startup crashes of tweak-injected SpringBoard
   std::atomic<int64_t> sb_last_exec_ns;    // steady_clock ns of last SpringBoard exec
+  std::atomic<int64_t> parallax_start_ns;  // when SpringBoard last started, and how many times in a
+  std::atomic<uint32_t> parallax_quick;    // row that was soon after the time before (parallax_ok)
   bool sb_culprit_exact;                   // true if sb_culprit came directly from a crash backtrace
   char sb_culprit[256];                    // culprit tweak .dylib name(s) recorded before safe mode
   // The daemons tweaks ask to be loaded into (load_tweak_daemons), each with the times it
@@ -635,9 +688,28 @@ void exec_affinity(const char* path) {
   if (active && !sched_setaffinity(0, sizeof original, &original)) active = nullptr;
 }
 
-// The strings added to a program's environment, into `out` (room for 20): the --system-env
+// The strings added to a program's environment, into `out` (room for 23): the --system-env
 // ones, the --guest-env ones unless --only names other programs (some daemons do not survive
 // a changed environment), and the panel's, which every program gets. Returns how many.
+// Whether SpringBoard gets the wallpaper's parallax. Two starts in a row within a minute of the one
+// before are taken for crashes, and it goes without for the rest of this boot: iOS has to start.
+// One start asks more than once, within a second.
+bool parallax_ok() {
+  if (!g) return true;
+  const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count();
+  const int64_t last = g->parallax_start_ns.load(std::memory_order_acquire);
+  uint32_t quick = g->parallax_quick.load(std::memory_order_acquire);
+  if (last && now - last < 1000000000) return quick < 2;
+  if (quick < 2) {
+    quick = last && now - last < 60000000000 ? quick + 1 : 0;
+    g->parallax_quick.store(quick, std::memory_order_release);
+    if (quick == 2) logf("ikernel: SpringBoard keeps starting: going without wallpaper parallax");
+  }
+  g->parallax_start_ns.store(now, std::memory_order_release);
+  return quick < 2;
+}
+
 int guest_env(const char* gpath, const char** out) {
   int n = 0;
   const bool traced = only_matches(gpath);
@@ -653,6 +725,23 @@ int guest_env(const char* gpath, const char** out) {
     if (!replaced) out[n++] = g_guest_env[i];
   }
   if (g_panel_env) out[n++] = g_panel_env;
+  // iOS 16 bring-up: the window server's uncaught exceptions, with their
+  // first throw call stack, on stderr (CFLog), which comes to this log (B_write).
+  if (identity::os_major() < 17 && !identity::mac() &&
+      (std::string_view(gpath).ends_with("/backboardd") || failure_logged(gpath) ||
+       (log_on(Log::kMissing) &&
+       (std::string_view(gpath).ends_with("/itunesstored") ||
+       std::string_view(gpath).ends_with("/AppStore") ||
+       std::string_view(gpath).ends_with("/appstored") || std::string_view(gpath).ends_with("/amsaccountsd") ||
+       std::string_view(gpath).ends_with("/trustd") || std::string_view(gpath).ends_with("/MobileSafari") ||
+       std::string_view(gpath).ends_with("/com.apple.WebKit.WebContent") ||
+       std::string_view(gpath).ends_with("/com.apple.WebKit.Networking") ||
+       std::string_view(gpath).ends_with("/SafariViewService")))))
+  {
+    out[n++] = "CFLOG_FORCE_STDERR=1";
+    // os_log's messages to stderr as well, as under a debugger.
+    if (!std::string_view(gpath).ends_with("/backboardd")) out[n++] = "OS_ACTIVITY_DT_MODE=1";
+  }
   if (bluetooth::socket_path && bluetooth::daemon(gpath)) {
     out[n++] = bluetooth::kTransport;
     return n;
@@ -664,10 +753,31 @@ int guest_env(const char* gpath, const char** out) {
     static const std::string variable = std::string("IDROID_CAMERA_HOLE=") + (hole ? hole : "");
     if (hole) out[n++] = variable.c_str();
   }
+  // iOS 16's wallpaper follows the phone's tilt (guest/panel/Parallax16.c).
+  if (identity::phone() && identity::os_major() == 16 &&
+      !strcmp(gpath, "/System/Library/CoreServices/SpringBoard.app/SpringBoard")) {
+    for (int i = 0; i < n; ++i)
+      if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
+    char host[path::kMax];
+    if (path::resolve("/usr/libexec/idroid-parallax16.dylib", true, host) == 0 && access(host, R_OK) == 0 &&
+        parallax_ok())
+      out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-parallax16.dylib";
+  }
+  // What Android says of the battery, on Settings' Battery page (guest/panel/Battery16.c).
+  if (identity::phone() && identity::os_major() == 16 && !strcmp(gpath, "/Applications/Preferences.app/Preferences")) {
+    for (int i = 0; i < n; ++i)
+      if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
+    char host[path::kMax];
+    if (path::resolve("/usr/libexec/idroid-battery16.dylib", true, host) == 0 && access(host, R_OK) == 0)
+      out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-battery16.dylib";
+  }
+  // The status bar, Camera and AirDrop adapters below are written to iOS 27's classes: an
+  // older system keeps its own behavior.
+  const bool adapters = identity::os_major() >= 17;
   // Only SpringBoard draws the shared status bar and the Home Screen. The library keeps the
   // stock choice where there is one, and is told where the panel has its camera hole. Respect
   // developer overrides.
-  if (identity::phone() &&
+  if (adapters && identity::phone() &&
       !strcmp(gpath, "/System/Library/CoreServices/SpringBoard.app/SpringBoard")) {
     for (int i = 0; i < n; ++i)
       if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
@@ -677,7 +787,7 @@ int guest_env(const char* gpath, const char** out) {
     }
   }
   // Only the system Camera needs CameraUI's dual-wide zoom conversion adjusted.
-  if (identity::phone() && std::string_view(gpath).ends_with("/Camera.app/Camera")) {
+  if (adapters && identity::phone() && std::string_view(gpath).ends_with("/Camera.app/Camera")) {
     for (int i = 0; i < n; ++i)
       if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
     char identifier[64], host[path::kMax];
@@ -698,7 +808,7 @@ int guest_env(const char* gpath, const char** out) {
   }
   // AirDrop's window in the share sheet: its adapter hands what is shared to Android's Quick
   // Share, since there is no AWDL here to find anyone with (guest/airdrop/AirDrop.m).
-  if (identity::phone() && std::string_view(gpath).ends_with("/Sharing.framework/PlugIns/AirDrop.appex/AirDrop")) {
+  if (adapters && identity::phone() && std::string_view(gpath).ends_with("/Sharing.framework/PlugIns/AirDrop.appex/AirDrop")) {
     for (int i = 0; i < n; ++i)
       if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
     char host[path::kMax];
@@ -1699,6 +1809,7 @@ static void clear_assumed_identity();
         if (fd >= 0) close(fd);
       }
     }
+    if (identity::os_major() < 17 && !identity::mac()) ios16_watch(base ? base + 1 : resolved, resolved);
   }
 
   trap::end_open_exec();
@@ -2136,6 +2247,7 @@ bool is_protected_daemon(const char* path) {
       "/usr/libexec/idroid-dns",
       "/usr/libexec/idroid-location",
       "/usr/libexec/idroid-cellular",
+      "/usr/libexec/idroid-commcenter",
       "/usr/libexec/idroid-anisette",
       "/usr/libexec/idroid-nacd",
       "/usr/libexec/cameracaptured",
@@ -2167,6 +2279,7 @@ bool is_protected_daemon(const char* path) {
       "PerfPowerServices",    "seld",                "aonsensed",        "dhcp6d",
       "sntpd",                "ClarityBoard",        "checkerboard",     "idroid-daemon",
       "idroid-installd",      "idroid-dns",          "idroid-location",  "idroid-cellular",
+      "idroid-commcenter",
       "idroid-anisette",      "idroid-nacd",         "cameracaptured",
       // macOS core session, input, display, directory, and sandbox daemons.
       "WindowServer",         "hidd",                "opendirectoryd",   "diskarbitrationd",
@@ -2176,7 +2289,8 @@ bool is_protected_daemon(const char* path) {
   };
   for (std::string_view k : kCore)
     if (base == k) return true;
-  return false;
+  // iOS 16's sound and camera daemon, audiomxd and cameracaptured in one.
+  return base == "mediaserverd" && identity::phone() && identity::os_major() < 17;
 }
 
 namespace {
@@ -2416,6 +2530,12 @@ IdleExitPolicy idle_exit_policy(int64_t uptime_ns, int64_t hidden_for_ns, int li
   return p;
 }
 
+// iOS 16's healthd takes the steps from CoreMotion only while it runs, 75 s apart (fwprep's
+// ios16CodePatches): ended after 60 s without work it never got to the first ones.
+static bool collects_steps(std::string_view path) {
+  return path.ends_with("/HealthKit.framework/healthd") && identity::phone() && identity::os_major() < 17;
+}
+
 bool is_reapable_idle_exit(const char* path, const DirtyState& dirty, const MemoryStatus& memstat,
                            int64_t now_ns, int64_t min_idle_ns, bool allow_early_appex) {
   if (!path || !*path || min_idle_ns <= 0) return false;
@@ -2437,7 +2557,7 @@ bool is_reapable_idle_exit(const char* path, const DirtyState& dirty, const Memo
       (now_ns - idle_at_ns) < need_idle) {
     return false;
   }
-  if (is_protected_daemon(path)) return false;
+  if (is_protected_daemon(path) || collects_steps(path)) return false;
   const std::string_view gp(path);
   if (gp.find(".appex/") != std::string_view::npos)
     return allow_early_appex && is_early_shed_appex(path);
@@ -3764,7 +3884,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   StringList argv;
   if (int e = copy_in_strings(a[3], &argv.data)) return trap::Sys::fail(e);
   const char* spawn_path = canonical;
-  const char* added[20];
+  const char* added[23];
   const int nadded = guest_env(spawn_path, added);
   StringList envp;
   if (int e = copy_in_strings(a[4], &envp.data, added, nadded)) return trap::Sys::fail(e);
@@ -4340,7 +4460,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   if (int e = validate_exec_image(canonical)) return trap::Sys::fail(e);
   StringList argv;
   if (int e = copy_in_strings(a[1], &argv.data)) return trap::Sys::fail(e);
-  const char* added[20];
+  const char* added[23];
   const int nadded = guest_env(canonical, added);
   StringList envp;
   if (int e = copy_in_strings(a[2], &envp.data, added, nadded)) return trap::Sys::fail(e);

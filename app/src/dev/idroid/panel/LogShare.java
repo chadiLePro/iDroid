@@ -34,7 +34,7 @@ final class LogShare {
     private static final int CRASH_REPORTS = 30;
     static final String LOST_GPU = "gpu-host.lost.log";
     private static final String[] LOGS = {"ikernel.log", "gpu-host.log", LOST_GPU,
-            "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-registry.log"};
+            "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-registry.log", "fwprep-installs.log"};
     private static final String[] SETTINGS = {"ikernel.args", "ikernel.run", "gpu-host.args"};
     private static final String[] CRASH_DIRS = {
         "root/private/var/mobile/Library/Logs/CrashReporter", "root/private/var/root/Library/Logs/CrashReporter",
@@ -231,7 +231,7 @@ final class LogShare {
     }
 
     private static final String PREVIOUS = "ikernel.previous.log";
-    private static final int PREVIOUS_BYTES = 64 * 1024;
+    private static final int PREVIOUS_BYTES = 1024 * 1024;
 
     // ProcessBuilder truncates ikernel.log even if the user only reopens the app to
     // share a failure. Keep one bounded tail per device, never a growing log history.

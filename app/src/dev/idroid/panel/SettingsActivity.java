@@ -2133,18 +2133,23 @@ public final class SettingsActivity extends Activity {
                     prefs.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE));
             phoneDisplay = display;
             LinearLayout screen = group(getString(R.string.phone_display));
-            phoneZoomDetail = row(screen, getString(R.string.phone_zoom), pointsLabel(display.requestedWidth, display),
-                    v -> chooseDisplay(prefs, display, true));
-            ui.row(screen, getString(R.string.phone_quality), qualityLabel(display),
-                    R.string.phone_quality_auto, v -> chooseDisplay(prefs, display, false));
-            ui.switchRow(screen, getString(R.string.phone_immersive),
-                    getString(R.string.phone_immersive_detail),
-                    prefs.getBoolean(PhoneDisplay.IMMERSIVE, false),
-                    (button, checked) -> {
-                        prefs.edit().putBoolean(PhoneDisplay.IMMERSIVE, checked).apply();
-                        hint = getString(R.string.phone_next_boot);
-                        render();
-                    });
+            // iOS 16 has one size of screen (Device.phoneDisplay): nothing to choose.
+            boolean oneSize = Gpu.cpuOnlySystem(this);
+            if (oneSize) row(screen, getString(R.string.phone_quality), display.scale + "× · " + display.mode(), null);
+            else {
+                phoneZoomDetail = row(screen, getString(R.string.phone_zoom), pointsLabel(display.requestedWidth, display),
+                        v -> chooseDisplay(prefs, display, true));
+                ui.row(screen, getString(R.string.phone_quality), qualityLabel(display),
+                        R.string.phone_quality_auto, v -> chooseDisplay(prefs, display, false));
+                ui.switchRow(screen, getString(R.string.phone_immersive),
+                        getString(R.string.phone_immersive_detail),
+                        prefs.getBoolean(PhoneDisplay.IMMERSIVE, false),
+                        (button, checked) -> {
+                            prefs.edit().putBoolean(PhoneDisplay.IMMERSIVE, checked).apply();
+                            hint = getString(R.string.phone_next_boot);
+                            render();
+                        });
+            }
             // The default is worth knowing only while these still are; a choice just made says what it takes.
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
             ui.switchRow(group(null), getString(R.string.phone_pixel_perfect),
@@ -2152,28 +2157,48 @@ public final class SettingsActivity extends Activity {
                     prefs.getBoolean(PhoneDisplay.PIXEL_PERFECT, false),
                     (button, checked) -> prefs.edit().putBoolean(PhoneDisplay.PIXEL_PERFECT, checked).apply());
             android.content.SharedPreferences panelPrefs = getSharedPreferences("panel", MODE_PRIVATE);
-            String islandLabel = getString(R.string.settings_dynamic_island);
-            String[] islands = {getString(R.string.settings_dynamic_island_off),
-                    getString(R.string.settings_dynamic_island_activities),
-                    getString(R.string.settings_dynamic_island_always)};
-            String[] islandModes = {"off", "activities", "always"};
-            int islandNow = Math.max(0, java.util.Arrays.asList(islandModes)
-                    .indexOf(panelPrefs.getString(Kernel.DYNAMIC_ISLAND, "off")));
-            LinearLayout islandGroup = group(null);
-            row(islandGroup, islandLabel, islands[islandNow], v -> {
-                ui.choose(islandLabel, islands, islandNow, which -> {
-                    if (which == islandNow) return;
-                    panelPrefs.edit().putString(Kernel.DYNAMIC_ISLAND, islandModes[which]).apply();
-                    render();
+            if (Gpu.cpuOnlySystem(this)) {
+                // iOS 16's island follows the size of its screen (PhoneDisplay.island).
+                boolean island = panelPrefs.getBoolean("dynamic_island", false);
+                ui.switchRow(group(null), getString(R.string.settings_island),
+                        getString(island ? R.string.settings_island_on : R.string.settings_island_off), island,
+                        (button, checked) -> {
+                            panelPrefs.edit().putBoolean("dynamic_island", checked).apply();
+                            button.post(this::render);
+                        });
+            } else {
+                String islandLabel = getString(R.string.settings_dynamic_island);
+                String[] islands = {getString(R.string.settings_dynamic_island_off),
+                        getString(R.string.settings_dynamic_island_activities),
+                        getString(R.string.settings_dynamic_island_always)};
+                String[] islandModes = {"off", "activities", "always"};
+                int islandNow = Math.max(0, java.util.Arrays.asList(islandModes)
+                        .indexOf(panelPrefs.getString(Kernel.DYNAMIC_ISLAND, "off")));
+                LinearLayout islandGroup = group(null);
+                row(islandGroup, islandLabel, islands[islandNow], v -> {
+                    ui.choose(islandLabel, islands, islandNow, which -> {
+                        if (which == islandNow) return;
+                        panelPrefs.edit().putString(Kernel.DYNAMIC_ISLAND, islandModes[which]).apply();
+                        render();
+                    });
                 });
-            });
-            ui.footer(islandGroup, getString(R.string.settings_dynamic_island_detail));
+                ui.footer(islandGroup, getString(R.string.settings_dynamic_island_detail));
+            }
+            LinearLayout glassGroup = group(null);
+            boolean glass = panelPrefs.getBoolean("smoother_glass", false);
+            ui.switchRow(glassGroup, getString(R.string.settings_glass),
+                    getString(glass ? R.string.settings_glass_on : R.string.settings_glass_off), glass,
+                    (button, checked) -> {
+                        panelPrefs.edit().putBoolean("smoother_glass", checked).apply();
+                        button.post(this::render);
+                    });
             ui.switchRow(group(null), getString(R.string.settings_lock_screen),
                     getString(R.string.settings_lock_screen_detail),
                     panelPrefs.getBoolean(LockScreen.LOCK_PREF, false),
                     (button, checked) -> panelPrefs.edit()
                             .putBoolean(LockScreen.LOCK_PREF, checked).apply());
         }
+        appLockRows(group(null));
         g = group(getString(R.string.panel_brightness));
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);
         android.widget.Switch follow = WindowBrightness.controls(this, null, brightness);
@@ -2231,13 +2256,13 @@ public final class SettingsActivity extends Activity {
         ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
                 R.string.settings_refresh_help, v -> chooseRefreshMode(refresh));
         ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
-        if (Gpu.cpuChosen(this)) {
+        if (Gpu.cpuChosen(this) || Gpu.cpuOnlySystem(this)) {
             // Chosen in the guide, where the GPU could not draw for iOS: turned off from here.
             final TextView zoomDetail = phoneZoomDetail;
             final PhoneDisplay zoomDisplay = phoneDisplay;
             LinearLayout cpu = group(null);
             ui.switchRow(cpu, getString(R.string.settings_cpu_rendering),
-                    Device.current(this).words(getString(R.string.settings_cpu_rendering_detail)).toString(), true,
+                    Device.current(this).words(getString(R.string.settings_cpu_rendering_detail)).toString(), Gpu.cpuChosen(this),
                     (button, checked) -> {
                         Gpu.chooseCpu(this, checked);
                         if (zoomDetail != null && zoomDisplay != null) {
@@ -2433,7 +2458,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout g = current.ios() ? group(null) : null;
         if (current == Device.PHONE) {
             ui.switchRow(g, getString(R.string.settings_camera), getString(R.string.settings_camera_detail),
-                    prefs.getBoolean(CameraLink.ENABLED, true),
+                    CameraLink.enabled(this),
                     (button, checked) -> prefs.edit().putBoolean(CameraLink.ENABLED, checked).apply());
             if (prefs.getBoolean(CameraLink.HAS_WIDE, false))
                 ui.switchRow(g, getString(R.string.camera_wide), getString(R.string.camera_wide_detail),
@@ -4376,6 +4401,28 @@ public final class SettingsActivity extends Activity {
     }
 
     /** A card of rows, with a heading above it if one is given. */
+    /** iDroid's own lock (AppLock): on with a new code, changed or off with the present one. */
+    private void appLockRows(LinearLayout g) {
+        boolean on = AppLock.enabled(this);
+        ui.switchRow(g, getString(R.string.app_lock_title), getString(R.string.app_lock_detail), on,
+                (button, checked) -> {
+                    if (checked == AppLock.enabled(this)) return;
+                    if (!checked) {
+                        AppLock.confirm(this, () -> { AppLock.disable(this); render(); }, this::render);
+                    } else if (!AppLock.phoneSecure(this)) {
+                        Dialogs.builder(this).setTitle(R.string.app_lock_title).setMessage(R.string.app_lock_need)
+                                .setPositiveButton(android.R.string.ok, null).show();
+                        button.post(this::render);
+                    } else AppLock.choose(this, this::render);
+                });
+        if (!on) return;
+        row(g, getString(R.string.app_lock_change), null,
+                v -> AppLock.confirm(this, () -> AppLock.choose(this, this::render), () -> { }));
+        if (AppLock.biometricReady(this))
+            ui.switchRow(g, getString(R.string.app_lock_bio), getString(R.string.app_lock_bio_detail),
+                    AppLock.biometricWanted(this), (button, checked) -> AppLock.setBiometric(this, checked));
+    }
+
     private LinearLayout group(String heading) {
         return ui.card(body, heading);
     }

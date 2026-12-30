@@ -93,6 +93,11 @@ final class LocationLink {
                 Manifest.permission.ACCESS_COARSE_LOCATION}, REQUEST);
     }
 
+    /** The permission was asked for at an earlier start, or needs no asking. */
+    static boolean settled(Activity a) {
+        return granted(a) || a.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(ASKED, false);
+    }
+
     /**
      * Asks for the fine location permission WifiLink needs to read the connected network's
      * real SSID/BSSID. Kept separate from ask() so a denial for iOS location does not hide

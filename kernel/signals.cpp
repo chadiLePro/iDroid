@@ -1734,9 +1734,12 @@ bool probe_hit(ucontext_t* uc) {
   // retrying, even if the other thread owns the patching step.
   bool redirect_mac_create = false;
   bool redirect_ios_hevc = false;
+  bool redirect_ios16 = false;
   if (g_decoder_registration) {
     if (avc::active.create_session && m.pc == avc::active.create_session) {
       redirect_mac_create = true;
+    } else if (avc::active.ios16) {
+      if (m.pc == avc::active.registration) redirect_ios16 = !avc::ios16_hooked.exchange(true, std::memory_order_acq_rel);
     } else if (!avc::active.create_session && m.pc == avc::active.registration) {
       if ((avc::requested & avc::kAvc) && m.regs[0] == 0x61766331 && m.regs[2] == avc::active.factory) {
         m.regs[2] = reinterpret_cast<uintptr_t>(&avc::create);
@@ -1752,6 +1755,7 @@ bool probe_hit(ucontext_t* uc) {
   auto apply_redirect = [&]() {
     if (redirect_mac_create) m.pc = reinterpret_cast<uintptr_t>(&avc::mac_create_session);
     else if (redirect_ios_hevc) m.pc = reinterpret_cast<uintptr_t>(&avc::register_ios_hevc);
+    else if (redirect_ios16) m.pc = reinterpret_cast<uintptr_t>(&avc::register_ios16);
   };
   if (g_probe_busy.test_and_set(std::memory_order_acquire)) {
     apply_redirect();
@@ -1762,7 +1766,9 @@ bool probe_hit(ucontext_t* uc) {
     Probe& p = g_probes[k];
     if (m.pc == p.addr && p.armed) {
       if (g_decoder_registration) {
-        if (redirect_mac_create) {
+        if (avc::active.ios16) {
+          p.hits_left = 1;
+        } else if (redirect_mac_create) {
           p.hits_left = 1;
           logf("ikernel: registering Android video decoder in %s", g_exe_path);
         } else if ((avc::registered.load(std::memory_order_acquire) | (redirect_ios_hevc ? avc::kHevc : 0u)) ==
@@ -1939,6 +1945,36 @@ void identify_tweak_culprit(uint64_t pc, uint64_t lr, uint64_t fp) {
 
 }  // namespace
 
+// The host mappings of the guest's heap range that are not private anonymous memory (a
+// shared or file-backed page there is memory that another address can write), and the
+// mapping of each register that points into it: a heap overwritten from elsewhere shows.
+static void log_heap_mappings(const uint64_t* regs) {
+  static char buf[1 << 17];
+  int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  size_t n = 0;
+  for (ssize_t r; n < sizeof buf - 1 && (r = read(fd, buf + n, sizeof buf - 1 - n)) > 0;) n += static_cast<size_t>(r);
+  close(fd);
+  buf[n] = 0;
+  int shown = 0;
+  for (char* line = buf; *line && shown < 160;) {
+    char* end = strchr(line, '\n');
+    if (end) *end = 0;
+    unsigned long long lo = 0, hi = 0;
+    char perms[8] = {};
+    if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) == 3 && hi > 0x500000000ull && lo < 0x780000000ull) {
+      bool special = perms[3] == 's' || strchr(line, '/') || strstr(line, "memfd") || strstr(line, "twice");
+      for (int i = 0; i < 29 && !special; ++i) special = regs[i] >= lo && regs[i] < hi;
+      if (special) {
+        logf("  map %s", line);
+        ++shown;
+      }
+    }
+    if (!end) break;
+    line = end + 1;
+  }
+}
+
 void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
   auto& m = uc->uc_mcontext;
   if (sig == SIGTRAP || sig == SIGSEGV) kevent::dump_recent();
@@ -1957,6 +1993,7 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
          (unsigned long long)(i + 3 < 31 ? m.regs[i + 3] : 0));
   log_guest_frames(m.regs[29]);
   identify_tweak_culprit(m.pc, m.regs[30], m.regs[29]);
+  if (sig == SIGSEGV || sig == SIGBUS) log_heap_mappings(reinterpret_cast<const uint64_t*>(m.regs));
   log_crash_messages();
 
   kcdata::CrashInfo ci{};
@@ -2349,9 +2386,9 @@ static bool has_decoder_abi() {
   for (uint8_t b : loader::g_cache.uuid) fingerprint = (fingerprint ^ b) * 1099511628211ull;
   for (const avc::Target& t : avc::kTargets) {
     if (fingerprint != t.cache_fingerprint) continue;
-    if (!t.mac && !(avc::requested & (avc::kAvc | avc::kHevc))) continue;
-    unsigned codecs = avc::requested & avc::mac_codecs(g_exe_path);
-    if (t.mac ? !codecs : strcmp(g_exe_path, avc::kService) != 0) continue;
+    if (!t.mac && !t.ios16 && !(avc::requested & (avc::kAvc | avc::kHevc))) continue;
+    unsigned codecs = avc::requested & (t.ios16 ? avc::ios16_codecs(g_exe_path) : avc::mac_codecs(g_exe_path));
+    if (t.mac || t.ios16 ? !codecs : strcmp(g_exe_path, avc::kService) != 0) continue;
     for (uintptr_t pc : {t.registration, t.resolve, t.factory, t.hevc_factory, t.create_session}) {
       if (!pc) continue;
       if (pc == t.factory && !(avc::requested & avc::kAvc)) continue;
@@ -2361,7 +2398,7 @@ static bool has_decoder_abi() {
       if (!memobj::region(pc, &r) || r.lo > pc || r.hi < pc + 8 || (r.prot & rx) != rx) return false;
     }
     avc::active = t;
-    avc::active.mac_codecs = codecs;
+    avc::active.codecs = codecs;
     avc::active.aerial = t.mac && !strcmp(g_exe_path, avc::kMacAerial);
     avc::active.panel_width = iokit::g_panel_width;
     avc::active.panel_height = iokit::g_panel_height;
@@ -2375,6 +2412,7 @@ void probes_enable(bool on) {
     avc::registered = 0;
     avc::mac_reg_state = 0;
     avc::ios_hevc_hooked = false;
+    avc::ios16_hooked = false;
     avc::active = {};
     g_decoder_registration = false;
     g_nprobes = 0;
@@ -2388,7 +2426,7 @@ void probes_enable(bool on) {
     g_decoder_registration = true;
     g_probes_on = false;
     probe_add(avc::active.create_session ? avc::active.create_session : avc::active.registration,
-              avc::active.create_session ? 1 : 32);
+              avc::active.create_session || avc::active.ios16 ? 1 : 32);
     probes_arm();
   }
 }

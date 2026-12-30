@@ -31,7 +31,7 @@ import (
 // signed pointer is the plain pointer. This does once, in place, what the kernel and dyld
 // would do at every boot:
 //
-//   - applies slide info v5 with slide 0: every chained rebase becomes the raw pointer
+//   - applies slide info v5 (v3 for iOS 16) with slide 0: every chained rebase becomes the raw pointer
 //     (regular: value_add + offset | high8 << 56; auth: value_add + offset, no signature);
 //   - rewrites `mrs xN, tpidrro_el0` to `mov xN, x18` in executable mappings (Linux keeps
 //     TPIDRRO_EL0 at zero; ikernel keeps the guest's thread pointer in x18, which Apple's
@@ -553,7 +553,7 @@ func applySlideV5(b []byte, m mapping) (int, error) {
 		return 0, fmt.Errorf("short slide info (mapping at %#x)", m.addr)
 	}
 	version, pageSize, count := le.Uint32(s), le.Uint32(s[4:]), le.Uint32(s[8:])
-	if version != 5 {
+	if version != 5 && version != 3 {
 		return 0, fmt.Errorf("slide info v%d not handled (mapping at %#x)", version, m.addr)
 	}
 	if uint64(count)*2+24 > uint64(len(s)) {
@@ -582,13 +582,25 @@ func applySlideV5(b []byte, m mapping) (int, error) {
 		}
 		for {
 			raw := le.Uint64(b[loc:])
-			target := raw & (1<<34 - 1)
-			next := (raw >> 52) & 0x7FF
-			var value uint64
-			if raw>>63 != 0 {
-				value = valueAdd + target
+			var value, next uint64
+			if version == 3 {
+				// v3 (iOS 16): next at bit 51; an auth rebase is a 32-bit offset from
+				// auth_value_add, a plain one the address's low 43 bits and its top byte
+				// at bits 43-50.
+				next = (raw >> 51) & 0x7FF
+				if raw>>63 != 0 {
+					value = valueAdd + (raw & 0xFFFFFFFF)
+				} else {
+					value = raw&(1<<43-1) | (raw&0x0007F80000000000)<<13
+				}
 			} else {
-				value = (valueAdd + target) | ((raw>>34)&0xFF)<<56
+				target := raw & (1<<34 - 1)
+				next = (raw >> 52) & 0x7FF
+				if raw>>63 != 0 {
+					value = valueAdd + target
+				} else {
+					value = (valueAdd + target) | ((raw>>34)&0xFF)<<56
+				}
 			}
 			le.PutUint64(b[loc:], value)
 			fixed++
@@ -1003,6 +1015,90 @@ var visionDisplayPatches = []codePatch{
 	{addr: 0x4F5D8, sum: "88a4402565d28731f595555b13acca71f700c72f80ddc1a67693e38f68ddaac1", words: []uint32{0x2A1A03E8, 0xD503201F, 0xD503201F}},
 }
 
+// iOS 16.6.1 (20G81): the workarounds of codePatches ported so far, at 20G81's addresses
+// (found by symbol in its QuartzCore).
+var ios16CodePatches = []codePatch{
+	// No Metal device: the window server composites in software. iOS 16's server class is
+	// still EAGLServer: CA::WindowServer::EAGLServer::renderer() becomes a jump to
+	// CA::WindowServer::Server::sw_renderer() (its pacibsp, a no-op with the keys off).
+	// Without it renderer() has nothing and the panel stays black.
+	{addr: 0x1885BABA0, expect: []uint32{0xD503237F}, words: []uint32{branch(0x1885BABA0, 0x1887E43A8)}},
+	// CAMetalContextCreate() waits for an IOAcceleratorES service: return NULL at once.
+	{addr: 0x18865C6F8, expect: []uint32{0xD503237F, 0xA9BE4FF4}, words: []uint32{0xD2800000, 0xD65F03C0}},
+	// mediaserverd preloads its shaders at start (FigPreloadShadersInternal's second block):
+	// Portrait's PTDisparityPostProcessing prewarm finds no LKTFlowGPU function in the Metal
+	// library here and asserts ("computeFunction must not be nil"). mediaserverd then dies
+	// at each start, and SpringBoard's main thread waits for good on AVFlashlight's lock,
+	// held by a sync FigFlashlightRemoteCreate to it: nothing is ever drawn. The block
+	// returns at once (it only warms caches).
+	{addr: 0x1A3E69490, expect: []uint32{0xD503237F}, words: []uint32{0xD65F03C0}},
+	// CMCapture's fcc_loadCaptureServiceNamed(service, module, symbol): the camera module here
+	// (guest/camera) has one ISPCaptureDeviceCreate, for "H13ISPCaptureDeviceCreate". Skip the
+	// three letters: mov x21, x2 -> add x21, x2, #3.
+	{addr: 0x1A3F0428C, expect: []uint32{0xAA0203F5}, words: []uint32{0x91000C55}},
+	// SpringBoard's SBLockdownManager takes the device for activated only when
+	// mobileactivationd says Activated or FactoryActivated; iOS 16's does not "hactivate"
+	// the demoted fuse state that 27.2.1's does (registry.go), so brickedDevice was YES and
+	// SpringBoard stayed in Setup mode (its cursive "hello"), past the Apple logo never.
+	// Any state it reports counts as activated, and brickedDevice answers NO.
+	{addr: 0x1C98CB0C4, expect: []uint32{0x36000280}, words: []uint32{0xD503201F}},
+	{addr: 0x1C98CB190, expect: []uint32{0x1A9F07E0}, words: []uint32{0x52800000}},
+	// FrontBoardServices' app trust: every app is Trusted (FBSApplicationTrustState 8). The
+	// apps' signature versions are not what iOS 16 expects here ("Signature Version
+	// Unsupported": SpringBoard's "Needs to Be Updated" alert and no launch).
+	// -[FBSApplicationTrustFacade trustStateForApplication:]
+	{addr: 0x19D110890, expect: []uint32{0xD503237F, 0xD10343FF}, words: []uint32{0xD2800100, 0xD65F03C0}},
+	// -[FBSLegacySignatureValidationService trustStateForApplication:]
+	{addr: 0x19D10DFE4, expect: []uint32{0xD503237F, 0xD102C3FF}, words: []uint32{0xD2800100, 0xD65F03C0}},
+	// -[FBSSignatureValidationService trustStateForApplication:]
+	{addr: 0x19D0D011C, expect: []uint32{0xD503237F, 0xD10103FF}, words: []uint32{0xD2800100, 0xD65F03C0}},
+	// -[FBSApplicationInfo(Trust) unauthoritativeTrustState]
+	{addr: 0x19D0C79D0, expect: []uint32{0xD503237F, 0xA9BE4FF4}, words: []uint32{0xD2800100, 0xD65F03C0}},
+	// CA::OGL::new_metal_context: no raster order groups (feature bit 0x1000). The GPU's
+	// host translates them only where Vulkan has fragment shader interlock; without it the
+	// window server's _lph pipelines are refused and backboardd aborts ("Metal failed to
+	// build render pipeline"). bl supportsRasterOrderGroups -> mov w0, #0.
+	{addr: 0x188770120, expect: []uint32{0x94056068}, words: []uint32{0x52800000}},
+	// CA::OGL::Context::copy_destination: never the in-place copy (fragment inplace_copy_lph,
+	// which needs raster order groups): cbz w0 -> b to the copy through a new surface.
+	{addr: 0x1885D5200, expect: []uint32{0x34000280}, words: []uint32{0x14000014}},
+	// CA::OGL::MetalContext::warmup_shaders: none. Its list holds pipelines this GPU's host
+	// refuses (inplace_copy_lph, raster order groups) whatever the context's features, and
+	// a refused pipeline aborts backboardd. Pipelines are made as they are first drawn.
+	{addr: 0x18876D118, expect: []uint32{0xD503237F, 0x6DB923E9}, words: []uint32{0xD65F03C0}},
+	// -[SBApplicationInfo supports64Bit]: YES. SpringBoard took every app for a 32-bit one
+	// ("Needs to Be Updated", SBApplication32BitDeprecationAlertItem) and did not launch it.
+	{addr: 0x1C97176EC, expect: []uint32{0xF00915E8, 0xB981D508}, words: []uint32{0x52800020, 0xD65F03C0}},
+	// CADeviceDisableMinimumFrameDuration(): YES. An iPhone14,7 has a 60 Hz panel, and
+	// QuartzCore gives every CADisplayLink a preferred range of 60...60 at its start, and a
+	// Metal drawable's present a least duration, unless this says not to. The panel's rate is
+	// Android's here (kernel/iokit.cpp, sync_display_timing): a link without a rate of its own
+	// follows the display, at 120 Hz where that is it. One an app limits stays limited.
+	{addr: 0x1885FA770, expect: []uint32{0xD503237F, 0xA9BF7BFD, 0x910003FD, 0xD2800040}, words: []uint32{0x52800020, 0xD65F03C0}},
+	// -[CBGrimaldiModule startWithFrequency:singleSample:]: nothing. It polls the rear light
+	// sensor through the camera's ISP service, which is not here: the message is sent on a
+	// connection already gone, and libdispatch ends backboardd ("API MISUSE: Resurrection of
+	// an object"), which takes the whole screen down.
+	{addr: 0x1B20D06D8, expect: []uint32{0xD503237F, 0xD10203FF}, words: []uint32{0xD65F03C0}},
+	// -[PHAExecutive updatePropertiesOfXPCActivity:]: nothing. libxpc takes its activity for
+	// a misuse and photoanalysisd ends at each background activity.
+	{addr: 0x1C45EF31C, expect: []uint32{0xD503237F, 0xD10183FF}, words: []uint32{0xD65F03C0}},
+	// WebKit's preferPageRenderingUpdatesNear60FPSEnabled, taken as off where it is read, so
+	// a page is drawn at the panel's rate: -[WKDisplayLinkHandler initWithDrawingAreaProxy:]
+	// (twice), Page::preferredRenderingUpdateFramesPerSecond (twice) and
+	// Page::preferredRenderingUpdateInterval.
+	{addr: 0x19A08A59C, expect: []uint32{0x360000E8}, words: []uint32{branch(0x19A08A59C, 0x19A08A5B8)}},
+	{addr: 0x19A08A614, expect: []uint32{0x370001C0}, words: []uint32{insnNop}},
+	{addr: 0x198E74CD8, expect: []uint32{0x3670018A}, words: []uint32{branch(0x198E74CD8, 0x198E74D08)}},
+	{addr: 0x198E74D20, expect: []uint32{0x3670016A}, words: []uint32{branch(0x198E74D20, 0x198E74D4C)}},
+	{addr: 0x198E74DA4, expect: []uint32{0x3670016A}, words: []uint32{branch(0x198E74DA4, 0x198E74DD0)}},
+	// healthd collects steps every ten minutes while no app asks for more, and the wait starts
+	// over with each boot. 600.0 becomes 75.0 (movk x8, #0x4052, lsl #48) in the collection
+	// configuration's init and in the default healthd merges it with.
+	{addr: 0x1B49DFB3C, expect: []uint32{0xF2E81048}, words: []uint32{0xF2E80A48}},
+	{addr: 0x1B429D0F0, expect: []uint32{0xF2E81048}, words: []uint32{0xF2E80A48}},
+}
+
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
 var patchesByCache = map[string][]codePatch{
@@ -1010,6 +1106,9 @@ var patchesByCache = map[string][]codePatch{
 	// Apple TV and HomeView use the GPU. Only generic cache preparation applies.
 	"547d8c2fd4093c43925b559e06c4c148": nil, // HomeAccessory17,1 24V669
 	"ea61f97a47773ae1b13f1679d66c1aba": nil, // AppleTV14,1 24K312
+	// iOS 16.6.1 (20G81, iPhone14,7): codePatches target 27.2.1 addresses and do not
+	// apply here. None of them is ported yet: the cache is only rebased.
+	"27d5ae9924ff3d2fa638299d9d9e7865": ios16CodePatches,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	macCacheUUID:                       macCodePatches,
 }
@@ -1698,8 +1797,8 @@ var syncCache = func(dir string) error {
 // (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
-	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-15\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint
+	watchCachePatchVersion = "2\n"              // 1: the empty face gallery; 2: appsRestoreFile
+	phoneCachePatchVersion = "phone-19-ios16\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint; 16: iOS 16.6.1 patches; 17: its display links at the panel's rate; 18: no rear light sensor, photoanalysisd's activities, WebKit at the panel's rate; 19: iOS 16's camera module
 )
 
 func refreshCachePatches(root string) error {

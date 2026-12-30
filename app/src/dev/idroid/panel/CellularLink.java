@@ -37,6 +37,9 @@ import java.util.List;
 @SuppressWarnings("deprecation")  // PhoneStateListener: the one listener of every Android version
 final class CellularLink {
     static final int MAGIC = 0x4c434449;  // 'IDCL'
+    private static final int SETTINGS_MAGIC = 0x53434449;  // 'IDCS'
+    private static final int USAGE_MAGIC = 0x55434449;  // 'IDCU'
+    private static final int SET_DATA = 1, SET_ROAMING = 2, SET_RATE = 3, SET_AIRPLANE = 4, SET_LOW_POWER = 5;  // kernel/cellular.h's Set
     static final int REQUEST = 42;        // Activity.requestPermissions' code
     private static final String KEY = "cellular-status";  // the "panel" preferences' key
     private static final int SIMS = 2;
@@ -87,7 +90,7 @@ final class CellularLink {
         Sim(int id) {
             this.id = id;
             manager = telephony.createForSubscriptionId(id);
-            manager.listen(this, LISTEN_SERVICE_STATE | LISTEN_SIGNAL_STRENGTHS
+            manager.listen(this, LISTEN_SERVICE_STATE | LISTEN_SIGNAL_STRENGTHS | LISTEN_USER_MOBILE_DATA_STATE
                     | (Build.VERSION.SDK_INT >= 30 ? LISTEN_DISPLAY_INFO_CHANGED : LISTEN_DATA_CONNECTION_STATE));
         }
 
@@ -112,9 +115,20 @@ final class CellularLink {
         }
 
         @Override
+        public void onUserMobileDataStateChanged(boolean enabled) {
+            changed();
+        }
+
+        @Override
         public void onDataConnectionStateChanged(int state, int networkType) {
             type = CellularMapping.type(networkType, 0);
             changed();
+        }
+
+        /** The network's own name; where Android keeps that back, the SIM card's. */
+        String name() {
+            return CellularMapping.name(service.getOperatorAlphaLong(), manager.getNetworkOperatorName(),
+                    manager.getSimOperatorName(), carrier);
         }
 
         int status() {
@@ -271,13 +285,125 @@ final class CellularLink {
         ByteBuffer b = record();
         // iOS names the network of the SIM card its data goes over, and none on Wi-Fi.
         int data = mobileData ? SubscriptionManager.getDefaultDataSubscriptionId() : -1;
+        boolean served = false;
         for (Sim sim : sims) {
             if (sim.service == null) return;  // not all known yet
+            served |= sim.status() == CellularMapping.STATUS_CONNECTED;
+        }
+        for (Sim sim : sims) {
             int status = sim.status();
-            if (status == CellularMapping.STATUS_NONE) continue;
+            if (!CellularMapping.shown(status, served)) continue;
             b.put((byte) status).put((byte) sim.bars).put((byte) (sim.id == data ? sim.type : 0));
-            b.put(CellularMapping.carrier(sim.carrier));
+            b.put(CellularMapping.carrier(sim.name()));
         }
         BatteryLink.post(app, b.array());
+        settings(app, 0);
+    }
+
+    private static final java.util.concurrent.ExecutorService WORK =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "mobile data"));
+
+    /** Tells iOS what Android's mobile data is set to, for its Cellular page and Control Center. */
+    private static void settings(Context app, long after) {
+        WORK.execute(() -> {
+            if (after > 0) android.os.SystemClock.sleep(after);
+            int sim = SubscriptionManager.getDefaultDataSubscriptionId();
+            if (sim < 0 || !granted(app)) return;
+            try {
+                TelephonyManager t = app.getSystemService(TelephonyManager.class).createForSubscriptionId(sim);
+                boolean roaming = Build.VERSION.SDK_INT >= 29 && t.isDataRoamingEnabled();
+                int settings = CellularMapping.settings(t.isDataEnabled(), roaming,
+                        HostPrivilege.networkTypes(sim), HostPrivilege.radioTypes(sim))
+                        | (HostPrivilege.airplaneMode(app) ? CellularMapping.AIRPLANE_ON : 0);
+                BatteryLink.post(app, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                        .putInt(SETTINGS_MAGIC).putInt(settings).array());
+                usage(app);
+            } catch (RuntimeException e) {
+                Log.w("iDroid", "mobile data settings", e);
+            }
+        });
+    }
+
+    private static final long USAGE_MS = 30_000;
+    private static long usageRead = -USAGE_MS;  // on WORK, as the next
+    private static boolean usageAsked;
+
+    /** What Android counted this month and the one before, through iDroid and through all else. */
+    private static void usage(Context app) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (Build.VERSION.SDK_INT < 29 || now - usageRead < USAGE_MS) return;
+        usageRead = now;
+        if (!mayReadUsage(app)) {
+            if (usageAsked || !HostPrivilege.isAvailable()) return;
+            usageAsked = true;
+            if (!HostPrivilege.allowUsageStats(app)) return;
+        }
+        java.util.Calendar month = java.util.Calendar.getInstance();
+        month.set(java.util.Calendar.DAY_OF_MONTH, 1);
+        for (int field : new int[] {java.util.Calendar.HOUR_OF_DAY, java.util.Calendar.MINUTE,
+                java.util.Calendar.SECOND, java.util.Calendar.MILLISECOND}) month.set(field, 0);
+        long start = month.getTimeInMillis();
+        month.add(java.util.Calendar.MONTH, -1);
+        long[] current = new long[4], before = new long[4];
+        android.app.usage.NetworkStatsManager stats = app.getSystemService(android.app.usage.NetworkStatsManager.class);
+        try {
+            read(stats, start, System.currentTimeMillis(), current);
+            read(stats, month.getTimeInMillis(), start, before);
+        } catch (android.os.RemoteException | RuntimeException e) {
+            Log.w("iDroid", "mobile data used: " + e.getClass().getSimpleName());
+            return;
+        }
+        ByteBuffer b = ByteBuffer.allocate(4 + 64).order(ByteOrder.LITTLE_ENDIAN).putInt(USAGE_MAGIC);
+        b.putLong(current[0]).putLong(current[1]).putLong(before[0]).putLong(before[1]);
+        b.putLong(current[2]).putLong(current[3]).putLong(before[2]).putLong(before[3]);
+        BatteryLink.post(app, b.array());
+    }
+
+    /** Adds up iDroid's bytes at home and roaming, then everyone else's. */
+    private static void read(android.app.usage.NetworkStatsManager stats, long from, long to, long[] sums)
+            throws android.os.RemoteException {
+        int mine = android.os.Process.myUid();
+        try (android.app.usage.NetworkStats all = stats.querySummary(ConnectivityManager.TYPE_MOBILE, null, from, to)) {
+            android.app.usage.NetworkStats.Bucket b = new android.app.usage.NetworkStats.Bucket();
+            while (all != null && all.getNextBucket(b)) {
+                boolean roaming = b.getRoaming() == android.app.usage.NetworkStats.Bucket.ROAMING_YES;
+                sums[CellularMapping.usage(b.getUid() == mine, roaming)] +=
+                        Math.max(0, b.getRxBytes()) + Math.max(0, b.getTxBytes());
+            }
+        }
+    }
+
+    private static boolean mayReadUsage(Context app) {
+        android.app.AppOpsManager ops = app.getSystemService(android.app.AppOpsManager.class);
+        return ops.unsafeCheckOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
+                app.getPackageName()) == android.app.AppOpsManager.MODE_ALLOWED;
+    }
+
+    /** The user changed one in iOS (kernel/wifi.h's kCmdCellular). iOS then gets what Android made of it. */
+    static void command(Context c, int order) {
+        Context app = c.getApplicationContext();
+        int what = order >>> 8, value = order & 0xff;
+        if (what == SET_LOW_POWER) {
+            LowPower.fromIos(app, value != 0);
+            return;
+        }
+        WORK.execute(() -> {
+            int sim = SubscriptionManager.getDefaultDataSubscriptionId();
+            boolean done = false;
+            if (what == SET_AIRPLANE) {
+                done = HostPrivilege.ready(app) && HostPrivilege.setAirplaneMode(app, value != 0);
+            } else if (sim >= 0 && HostPrivilege.ready(app)) {
+                if (what == SET_DATA) done = HostPrivilege.setMobileData(sim, value != 0);
+                else if (what == SET_ROAMING) done = HostPrivilege.setDataRoaming(sim, value != 0);
+                else if (what == SET_RATE) done = HostPrivilege.setNetworkTypes(sim, value);
+            }
+            Log.w("iDroid", "mobile data from iOS: " + what + " to " + value + ": " + done);
+            if (!done && what == SET_AIRPLANE) HostPrivilege.airplanePanel(app);
+            else if (!done) HostPrivilege.internetPanel(app);
+            // Another record than the last, also where Android's settings are as they were: iOS
+            // already shows what its user asked for.
+            BatteryLink.forget(SETTINGS_MAGIC);
+            settings(app, 700);
+        });
     }
 }

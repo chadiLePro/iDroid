@@ -43,6 +43,24 @@ final class PosterCache {
             setAside(provider, "SnapshotCache.empty", false, PosterCache::isEmpty);
     }
 
+    // iOS 16 keeps each preview as SNAPSHOT* beside its poster. Those of the collections taken
+    // before their layers could be drawn (GuestFiles.wallpapers) lack them: PosterBoard takes
+    // new ones for the pictures it misses. Only its generated pictures, and no links.
+    static void refreshLayers(File root) throws IOException {
+        File store = new File(RealPath.canonical(root),
+                "private/var/mobile/Library/Application Support/PRBPosterExtensionDataStore");
+        for (File version : children(store))
+            removeSnapshots(new File(version, "Extensions/com.apple.WallpaperKit.CollectionsPoster"));
+    }
+
+    private static void removeSnapshots(File dir) throws IOException {
+        for (File file : children(dir)) {
+            if (Files.isDirectory(file.toPath(), LinkOption.NOFOLLOW_LINKS)) removeSnapshots(file);
+            else if (file.getName().startsWith("SNAPSHOT")
+                    && Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) Files.delete(file.toPath());
+        }
+    }
+
     private static File extensions(File root) throws IOException {
         return new File(RealPath.canonical(root), "private/var/mobile/Library/Application Support/"
                 + "PRBPosterExtensionDataStore/61/Extensions");

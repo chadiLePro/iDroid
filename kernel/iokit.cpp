@@ -4,6 +4,7 @@
 #include "iokit.h"
 
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -62,6 +63,7 @@
 #include "signals.h"
 #include "trap.h"
 #include "vm.h"
+#include "vsync_clock.h"
 #include "wifi.h"
 
 namespace idroid { extern char g_exe_path[1024]; }
@@ -111,6 +113,7 @@ using mig::Request;
 constexpr int32_t kIOReturnError = static_cast<int32_t>(0xe00002bc);
 constexpr int32_t kIOReturnBadArgument = static_cast<int32_t>(0xe00002c2);
 constexpr int32_t kIOReturnUnsupported = static_cast<int32_t>(0xe00002c7);
+constexpr int32_t kIOReturnNotPermitted = static_cast<int32_t>(0xe00002e2);
 constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xe00002f0);
 constexpr int32_t kIOReturnNoResources = static_cast<int32_t>(0xe00002be);
 constexpr int32_t kIOReturnIPCError = static_cast<int32_t>(0xe00002bf);
@@ -659,7 +662,7 @@ bool published(const Node& n) {
   if (!n.planes) return false;
   // The registry outlives gpu-host. A restarted cameracaptured would otherwise
   // match the bridge again and abort building its Metal preview graph (#4886).
-  if (n.cls == "AppleCamera" && n.name == "iDroidCamera" && !gpu::has_host()) return false;
+  if ((n.cls == "AppleCamera" || n.cls == "AppleH10CamIn") && n.name == "iDroidCamera" && !gpu::has_host()) return false;
   if (!n.hotplug()) return true;
   shm::Hold hold(g_inputs->lock);
   return g_inputs->device(n).flags & 1;
@@ -707,7 +710,7 @@ int add_node(const Value& v, int parent) {
       const Value* name = c.get("name");
       if (name && name->s == "iDroidCamera") {
         const Value* cls = c.get("class");
-        if (cls && cls->s == "AppleCamera" &&
+        if (cls && (cls->s == "AppleCamera" || cls->s == "AppleH10CamIn") &&
             (!gpu::present() || gpu::kept_from("cameracaptured"))) continue;
       }
       int ci = add_node(c, idx);
@@ -1830,6 +1833,15 @@ void read_battery(Value& props) {
   } else {
     full = static_cast<int64_t>(battery_prop(props, "DesignCapacity").num);
   }
+  // Where the phone's maker tells the battery's health, the design capacity is what makes the full
+  // charge that part of it: Settings' Maximum Capacity is the one over the other.
+  battery::Details more;
+  int64_t design = full;
+  if (battery::details(&more)) {
+    if (more.health > 0) design = full * 100 / more.health;
+    r.cycles = more.report.cycles;
+  }
+  number("DesignCapacity", design);
   const int64_t left = r.charge >= 0 ? r.charge : full * r.percent / 100;
   number("AppleRawCurrentCapacity", left);
   number("Voltage", r.voltage);
@@ -1839,7 +1851,8 @@ void read_battery(Value& props) {
   if (r.cycles >= 0) number("CycleCount", r.cycles);
   // The gauge's own readings, which the battery's readers (powerlog's battery table among
   // them) take from BatteryData, not from the keys above.
-  for (const char* key : {"DesignCapacity", "NominalChargeCapacity", "FullAvailableCapacity", "AppleRawMaxCapacity"})
+  set(data, "DesignCapacity", design);
+  for (const char* key : {"NominalChargeCapacity", "FullAvailableCapacity", "AppleRawMaxCapacity"})
     set(data, key, full);
   set(data, "AppleRawCurrentCapacity", left);
   set(data, "StateOfCharge", r.percent);
@@ -2659,6 +2672,25 @@ std::string describe(const Value& m) {
   return x.size() > 300 ? x.substr(0, 300) + "..." : x;
 }
 
+// The property names of an entry for iOS 16's libMobileGestalt: those of /product/audio, without
+// which VirtualAudio takes the acoustic ID for 0, finds no tunings and leaves the system without
+// any audio device; and that there is a rear camera. The others are of hardware that is not here
+// (an always-on microphone processor, slow motion, Live Photos): not listed.
+Value gestalt_property_keys(int node) {
+  Value keys;
+  keys.t = Value::kArray;
+  if (node < 0) return keys;
+  const bool audio = node == from_path("IODeviceTree:/product/audio");
+  for (const auto& [name, v] : g_nodes[node].props.dict) {
+    if (audio ? name == "supports-always-listening" || name == "supports-barge-in" : name != "camera-rear") continue;
+    Value s;
+    s.t = Value::kString;
+    s.s = name;
+    keys.arr.push_back(s);
+  }
+  return keys;
+}
+
 // Property bytes as io_registry_entry_get_property_bytes returns them.
 bool prop_bytes(const Value& v, std::string* out) {
   switch (v.t) {
@@ -2847,6 +2879,7 @@ struct FrameInfo {
   uint32_t* queue = nullptr;  // mapped in the guest
   uint32_t notify_port = 0;   // the client's receive right, by name
   uint32_t mask = 0;          // the values the client wants
+  uint64_t func = 0, refcon = 0;  // iOS 16's callback: it is told by a message, not the queue
   bool on = false;            // the notification is
   bool carried = false;       // a thread of this process carries the host's reports
   bool untold = false;        // the host has none to carry: the swaps it shows are told of here
@@ -2925,6 +2958,38 @@ uint64_t frame_info_asked_glass(uint64_t requested, uint64_t period_ns, uint64_t
   return asked;
 }
 
+// iOS 16's IOMobileFramebuffer takes the frame info as IOKit's async completion to the port of
+// its type (FrameInfoNotifyFunc: the values' mask, the swap, then each value), where 27's
+// reads a data queue mapped in it.
+bool frame_info_by_message() { return identity::os_major() < 17 && !identity::mac(); }
+
+void frame_info_send(const FrameInfo& f, const uint64_t* words, uint32_t n) {
+  struct __attribute__((packed)) {
+    uint32_t bits, size, remote, local, voucher, id;
+    uint32_t content_size, type;
+    uint64_t refs[8];
+    int32_t result;
+    uint64_t args[2 + kFrameInfoCount];
+  } m{};
+  const uint32_t unused = (2 + kFrameInfoCount - n) * 8;
+  m.bits = 20;  // MAKE_SEND
+  m.size = sizeof m - unused;
+  m.remote = f.notify_port;
+  m.id = 53;  // kOSNotificationMessageID
+  m.content_size = sizeof m.result + n * 8;
+  m.type = 150;  // kIOAsyncCompletionNotificationType
+  m.refs[0] = f.notify_port;
+  m.refs[1] = f.func;    // kIOAsyncCalloutFuncIndex
+  m.refs[2] = f.refcon;  // kIOAsyncCalloutRefconIndex
+  memcpy(m.args, words, n * 8);
+  const uint64_t r = ipc::kernel_send(f.notify_port, 20, reinterpret_cast<const uint8_t*>(&m), m.size);
+  static int told = 0;
+  if (told < 2) {
+    ++told;
+    logf("iokit: iOS 16 frame info to port %#x: %#llx", f.notify_port, (unsigned long long)r);
+  }
+}
+
 // The report of swap `swap`: on the glass at `glass_ns` (CLOCK_MONOTONIC), which the screen's
 // compositor took `lead_ns` before (0: not known); a `glass_ns` of 0 is a swap whose time
 // nothing tells.
@@ -2932,7 +2997,8 @@ void frame_info_tell(uint32_t swap, uint64_t glass_ns, uint64_t lead_ns, uint64_
                      uint64_t delivery = 0) {
   FrameInfo& f = g_frame_info;
   std::lock_guard<std::mutex> hold(f.lock);
-  if (!f.on || !f.queue || !f.notify_port || !f.mask) return;
+  const bool by_message = frame_info_by_message();
+  if (!f.on || !(by_message ? f.func != 0 : f.queue != nullptr) || !f.notify_port || !f.mask) return;
   const uint64_t hz = hostlink::g_refresh_hz > 0 ? static_cast<uint64_t>(hostlink::g_refresh_hz) : 60;
   const uint64_t now = commpage::absolute_time();
   uint64_t when;
@@ -2985,7 +3051,8 @@ void frame_info_tell(uint32_t swap, uint64_t glass_ns, uint64_t lead_ns, uint64_
          (unsigned long long)(!glass_ns ? 0 : g_glass_lead_us >= 0 ? g_glass_lead_us : f.phase.lead(f.lead_ns) / 1000),
          (unsigned long long)lead_ns / 1000,
          requested ? ((long long)requested - (long long)when) * 1000000 / (long long)commpage::kFrequency : 0);
-  data_queue_put(f.queue, kFrameInfoQueueSize, f.notify_port, words, n * 8);
+  if (by_message) frame_info_send(f, words, n);
+  else data_queue_put(f.queue, kFrameInfoQueueSize, f.notify_port, words, n * 8);
 }
 
 // The swaps the host's screen has shown, each to its report, for as long as the process lives.
@@ -3859,6 +3926,9 @@ constexpr uint32_t kUsageCompassMotion = 0x04, kUsageDeviceMotion = 0x05,
                    kUsageCompassMotionAccessory = 0x08, kUsageDeviceOrientation = 0x8A;
 // The AOP's ambient light sensor (tools/fwprep/registry.go lightService), on the vendor page.
 constexpr uint32_t kUsageAmbientLight = 0x04;
+constexpr uint32_t kUsageProximity = 0x08;  // the vendor page's
+constexpr uint32_t kUsagePressure = 0x31;   // the sensor page's atmospheric pressure
+constexpr uint32_t kUsageCoprocessor = 1;   // the motion page's coprocessor, which counts steps
 // The ring/silent switch: a key of the telephony page (Ringer) on a telephony device, down
 // when the switch is at ring. backboardd reads its position at start with copyEvent and
 // takes a phone that gives none for one at silent.
@@ -3973,11 +4043,21 @@ void touches_note(uint64_t arrived, uint64_t stamped) {
   moves = 0;
 }
 
+uint32_t hid_ios16_entry(const uint8_t* in, uint32_t size, uint8_t* out);
+
 // The service's queue (data_queue_put). Lock held. Nothing before the client has given its
 // port: the reader is only told when the queue goes from empty to not, so an event queued
 // before then would leave every later one unread.
 void hid_enqueue(HidService& d, const void* data, uint32_t size) {
   if (!d.queue || !d.notify_port) return;
+  // iOS 16 reads one header per entry, and its events' data in 16.16 fixed point.
+  static const bool ios16 = identity::os_major() < 17 && !identity::mac();
+  uint8_t converted[1024];
+  if (ios16 && size <= sizeof converted) {
+    size = hid_ios16_entry(static_cast<const uint8_t*>(data), size, converted);
+    if (!size) return;
+    data = converted;
+  }
   data_queue_put(d.queue, kHidQueueSize, d.notify_port, data, size);  // full: the event is lost
 }
 
@@ -4034,6 +4114,94 @@ bool is_indirect_touchpad(int node) {
   if (!page || !usage || page->num != kUsagePageDigitizer || usage->num != kUsageTouchPad) return false;
   const Value* integrated = props.get("DisplayIntegrated");
   return !integrated || !integrated->b;
+}
+
+// An entry as iOS 27 reads it (each event with its own header, its values doubles) as iOS
+// 16's IOHIDEventCreateWithBytes does: one header, then each event's data; a digitizer
+// event's (IOHIDDigitizerEventData) is 0x68 bytes and a pointer event's 0x20, their values
+// 16.16 fixed point, in the same order (IOHIDEventCreateDigitizerFingerEventWithQuality of
+// 20G81). out holds at least as much as in. Returns the size, 0 for an entry not read.
+uint32_t hid_ios16_entry(const uint8_t* in, uint32_t size, uint8_t* out) {
+  if (size < sizeof(HidEventHeader)) return 0;
+  HidEventHeader head;
+  memcpy(&head, in, sizeof head);
+  memcpy(out, &head, sizeof head);
+  uint32_t o = sizeof head, at = 0, count = 0;
+  auto fixed = [](double v) {
+    double f = v * 65536.0;
+    return static_cast<int32_t>(f > 2147483647.0 ? 2147483647.0 : f < -2147483648.0 ? -2147483648.0 : f);
+  };
+  while (at + sizeof(HidEventHeader) + 16 <= size) {
+    const uint8_t* e = in + at + sizeof(HidEventHeader);
+    uint32_t esize, type;
+    memcpy(&esize, e, 4);
+    memcpy(&type, e + 4, 4);
+    if (esize < 16 || at + sizeof(HidEventHeader) + esize > size) return 0;
+    if (type == 11 && esize == sizeof(HidDigitizerEventData)) {
+      HidDigitizerEventData s;
+      memcpy(&s, e, sizeof s);
+      struct {
+        uint32_t size, type, options;
+        uint8_t depth, reserved[3];
+        int32_t x, y, z;
+        uint32_t transducer_index, transducer_type, identity, event_mask, child_event_mask, button_mask;
+        int32_t tip_pressure, barrel_pressure, twist;
+        uint32_t orientation_type;
+        int32_t orientation[6];
+        uint32_t generation, will_update_mask, did_update_mask;
+      } t{};
+      static_assert(sizeof t == 0x68);
+      t.size = sizeof t;
+      t.type = s.type;
+      t.options = s.options;
+      t.depth = s.depth;
+      t.x = fixed(s.x), t.y = fixed(s.y), t.z = fixed(s.z);
+      t.transducer_index = s.transducer_index;
+      t.transducer_type = s.transducer_type;
+      t.identity = s.identity;
+      t.event_mask = s.event_mask;
+      t.child_event_mask = s.child_event_mask;
+      t.button_mask = s.button_mask;
+      t.tip_pressure = fixed(s.tip_pressure);
+      t.barrel_pressure = fixed(s.barrel_pressure);
+      t.twist = fixed(s.twist);
+      t.orientation_type = s.orientation_type;
+      const double orient[6] = {s.quality, s.density, s.irregularity, s.major_radius, s.minor_radius, s.accuracy};
+      for (int i = 0; i < 6; ++i) t.orientation[i] = fixed(orient[i]);
+      t.generation = s.generation;
+      t.will_update_mask = s.will_update_mask;
+      t.did_update_mask = s.did_update_mask;
+      memcpy(out + o, &t, sizeof t);
+      o += sizeof t;
+    } else if (type == 17 && esize == sizeof(HidPointerEventData)) {
+      HidPointerEventData s;
+      memcpy(&s, e, sizeof s);
+      struct {
+        uint32_t size, type, options;
+        uint8_t depth, reserved[3];
+        int32_t x, y, z;
+        uint32_t button_mask;
+      } t{};
+      static_assert(sizeof t == 0x20);
+      t.size = sizeof t;
+      t.type = s.type;
+      t.options = s.options;
+      t.depth = s.depth;
+      t.x = fixed(s.x), t.y = fixed(s.y), t.z = fixed(s.z);
+      t.button_mask = s.button_mask;
+      memcpy(out + o, &t, sizeof t);
+      o += sizeof t;
+    } else {
+      memcpy(out + o, e, esize);
+      o += esize;
+    }
+    at += sizeof(HidEventHeader) + esize;
+    ++count;
+  }
+  if (!count) return 0;
+  head.event_count = count;
+  memcpy(out, &head, sizeof head);
+  return o;
 }
 
 // A touch becomes what a digitizer driver reports: a hand event (the collection) with one
@@ -4745,6 +4913,120 @@ void ambient_light_from_host(HidService& d, double x, double y, double z, uint64
   hid_enqueue(d, &q, sizeof q);
 }
 
+struct HidProximityEventData {  // IOHIDProximityEventData, 24 bytes (iOS 16.6.1's IOKit)
+  uint32_t size, type, options;
+  uint8_t depth, reserved[3];
+  uint16_t detection_mask, unused;
+  uint32_t level;
+};
+static_assert(sizeof(HidProximityEventData) == 24);
+
+// What is near, as backboardd 16 reads the mask: 0x40 (kIOHIDProximityDetectionReceiver) for
+// something at the ear piece, 0 for nothing.
+void proximity_from_host(HidService& d, bool near, uint64_t time_ns) {
+  struct {
+    HidEventHeader h;
+    HidProximityEventData e;
+  } __attribute__((packed)) q{};
+  q.h.timestamp = mach_time_of(d.input_time, time_ns);
+  q.h.sender = g_nodes[d.node].id;
+  q.h.options = kHidOptAbsolute;
+  q.h.event_count = 1;
+  q.e.size = sizeof q.e;
+  q.e.type = 14;  // kIOHIDEventTypeProximity
+  q.e.options = kHidOptAbsolute;
+  q.e.detection_mask = near ? 0x40 : 0;
+  hid_enqueue(d, &q, sizeof q);
+}
+
+struct HidPressureEventData {  // IOHIDAtmosphericPressureEventData, 24 bytes
+  uint32_t size, type, options;
+  uint8_t depth, reserved[3];
+  int32_t level;  // hPa, 16.16
+  uint32_t sequence;
+};
+static_assert(sizeof(HidPressureEventData) == 24);
+
+void pressure_from_host(HidService& d, double hpa, uint64_t time_ns) {
+  static uint32_t sequence;
+  if (!(hpa > 0 && hpa < 2000)) return;
+  struct {
+    HidEventHeader h;
+    HidPressureEventData e;
+  } __attribute__((packed)) q{};
+  q.h.timestamp = mach_time_of(d.input_time, time_ns);
+  q.h.sender = g_nodes[d.node].id;
+  q.h.options = kHidOptAbsolute;
+  q.h.event_count = 1;
+  q.e.size = sizeof q.e;
+  q.e.type = 31;  // kIOHIDEventTypeAtmosphericPressure
+  q.e.options = kHidOptAbsolute;
+  q.e.level = static_cast<int32_t>(hpa * 65536);
+  q.e.sequence = ++sequence;
+  hid_enqueue(d, &q, sizeof q);
+}
+
+// The motion coprocessor's step count, as iOS 16.6.1's locationd reads it: it takes only this
+// length. Counts are of all steps so far; the first it sees after it starts is where it counts
+// from. locationd keeps the history, and works out the distance from the length of a step.
+struct StepCountReport {
+  uint8_t type;       // 3
+  uint8_t stride_cm;  // of one step
+  uint8_t arm_constrained;
+  int8_t flight_state;
+  uint32_t steps, floors_up, floors_down;
+  uint32_t climbed, descended, unused;
+  float pace;            // s/m, 0: not known
+  float active_seconds;  // walking or running, in all
+  uint8_t delta, flags[2], pad;
+  float cadence;           // steps/s
+  int32_t first_step_ago;  // us, 0: no step
+  int32_t start_age;       // us
+  uint8_t rest[67];
+} __attribute__((packed));
+static_assert(sizeof(StepCountReport) == 119);
+static_assert(offsetof(StepCountReport, pace) == 0x1C && offsetof(StepCountReport, cadence) == 0x28);
+
+// Android gives no length of a step: that of an average one, which grows with the cadence from a
+// walk (72 cm at 1.8 steps/s) to a run.
+uint8_t stride_cm(float cadence) {
+  if (!(cadence > 0)) return 72;
+  return static_cast<uint8_t>(std::clamp(72 + 33 * (cadence - 1.8f), 50.f, 130.f));
+}
+
+void steps_from_host(HidService& d, float steps, float cadence, float active_seconds, uint64_t time_ns) {
+  if (!(steps >= 0 && steps < 4e9f && cadence >= 0 && cadence < 10 && active_seconds >= 0)) return;
+  struct {
+    HidEventHeader h;
+    uint32_t size, type, options;
+    uint8_t depth, reserved[3];
+    uint16_t usage_page, usage;
+    uint32_t version, length;
+    StepCountReport report;
+  } __attribute__((packed)) q{};
+  q.h.timestamp = mach_time_of(d.input_time, time_ns);
+  q.h.sender = g_nodes[d.node].id;
+  q.h.options = 1;
+  q.h.event_count = 1;
+  q.size = sizeof q - sizeof q.h;
+  q.type = 1;  // kIOHIDEventTypeVendorDefined
+  q.options = 1;
+  q.usage_page = kUsagePageAppleVendorMotion;
+  q.usage = kUsageCoprocessor;
+  q.length = sizeof q.report;
+  StepCountReport& r = q.report;
+  r.type = 3;
+  r.stride_cm = stride_cm(cadence);
+  r.steps = static_cast<uint32_t>(steps);
+  r.active_seconds = active_seconds;
+  r.cadence = cadence;
+  r.pace = cadence > 0 ? 100 / (cadence * r.stride_cm) : 0;
+  r.first_step_ago = cadence > 0 ? 1000 : 0;
+  hid_enqueue(d, &q, sizeof q);
+  static std::atomic<int> told{0};
+  if (told.fetch_add(1) < 10) logf("iokit: steps %u told to iOS (%s)", r.steps, d.queue ? "it listens" : "no queue");
+}
+
 // Dual fan-out to both 0xFF0C/0x04 (compassmotion) and 0xFF0C/0x08 (compassmotionaccessory,
 // exposed for MagSafe-capable CLCompass7 builds). Either node may be -1 on older registries.
 void compass_motion_from_host(int node_04, int node_08, const float* m, uint32_t cal_flags, uint64_t time_ns) {
@@ -4816,6 +5098,9 @@ constexpr MotionSensor kMotionSensors[] = {
     {hostlink::kDeviceMotion, kUsagePageAppleVendorMotion, kUsageDeviceMotion, 1},
     {hostlink::kOrientation, kUsagePageSensor, kUsageDeviceOrientation, 10},
     {hostlink::kAmbientLight, kUsagePageAppleVendor, kUsageAmbientLight, 12},
+    {hostlink::kProximity, kUsagePageAppleVendor, kUsageProximity, 14},
+    {hostlink::kPressure, kUsagePageSensor, kUsagePressure, 31},
+    {hostlink::kSteps, kUsagePageAppleVendorMotion, kUsageCoprocessor, 1},
     {hostlink::kCompassMotion, kUsagePageAppleVendorMotion, kUsageCompassMotion, 1},
     {hostlink::kCompassMotion, kUsagePageAppleVendorMotion, kUsageCompassMotionAccessory, 1}};
 
@@ -4893,6 +5178,30 @@ bool apply_hid_params(const Value& v) {
   return updated;
 }
 
+// Something was near when the host last said (backboardd's process, g_hid_lock held).
+bool g_near;
+
+// backboardd 16 turns proximity on with a detection mode (0: off), in one of two properties. It
+// also sets one to be told again what is there, as at each change. Off is told as nothing near.
+void proximity_mode(int node, uint32_t generation, const Value& v) {
+  const Value* mode = v.get("DetectionMode");
+  if (!mode) {
+    const Value* state = v.get("HostStateNotification");
+    if (state && state->t == Value::kDict) mode = state->get("ProxDetectionMode");
+  }
+  if (!mode || mode->t != Value::kNumber) return;
+  const bool on = mode->integer() != 0;
+  std::lock_guard<std::mutex> hold(g_hid_lock);
+  if (!current_input(g_nodes[node], generation)) return;
+  uint32_t was = 0;
+  hostlink::sensor_interval_of(hostlink::kProximity, &was);
+  hostlink::sensor_interval(hostlink::kProximity, on ? 100000 : 0);
+  if (!on && !was) return;
+  if (!on) g_near = false;
+  if (HidService* d = hid_service_for(kUsagePageAppleVendor, kUsageProximity)) proximity_from_host(*d, g_near, 0);
+  if (on != (was != 0)) ILOG(kMissing, "proximity: mode %lld", static_cast<long long>(mode->integer()));
+}
+
 // Properties set on a HID or backlight service (io_registry_entry_set_properties or
 // io_connect_set_properties: one OOL descriptor, serialized properties). On a motion sensor
 // its ReportInterval, in microseconds, is how often its clients want samples, together (the
@@ -4967,6 +5276,10 @@ void service_properties(int node, uint32_t generation, const Request& rq) {
     return;
   }
   if (!g_nodes[node].hotplug()) (void)apply_hid_params(v);
+  if (const MotionSensor* p = motion_sensor_of(node); p && p->sensor == hostlink::kProximity) {
+    proximity_mode(node, generation, v);
+    return;
+  }
   const Value* interval = v.get("ReportInterval");
   if (!interval || interval->t != Value::kNumber) return;
   const MotionSensor* m = motion_sensor_of(node);
@@ -5911,9 +6224,29 @@ void input_from_host(const hostlink::Input& in) {
         return;
       }
       HidService* d = hid_service_for(m.page, m.usage);
-      if (!d) return;
+      if (!d) {
+        static bool told = false;
+        if (m.sensor == hostlink::kSteps && !told) told = true, logf("iokit: iOS has not opened the step counter");
+        return;
+      }
       if (m.sensor == hostlink::kAmbientLight) {
         ambient_light_from_host(*d, in.x, in.y, in.z, in.time_ns);
+        return;
+      }
+      if (m.sensor == hostlink::kProximity) {
+        // One on its way when iOS turned the sensor off would leave something near for good.
+        uint32_t on = 0;
+        if (!hostlink::sensor_interval_of(m.sensor, &on) || !on) return;
+        g_near = in.x != 0;
+        proximity_from_host(*d, g_near, in.time_ns);
+        return;
+      }
+      if (m.sensor == hostlink::kPressure) {
+        pressure_from_host(*d, in.x, in.time_ns);
+        return;
+      }
+      if (m.sensor == hostlink::kSteps) {
+        steps_from_host(*d, in.x, in.y, in.z, in.time_ns);
         return;
       }
       const double k = m.sensor == hostlink::kGyro ? 180 / M_PI : 1;
@@ -5950,6 +6283,127 @@ int32_t submit_button(ButtonReport report) {
   ++g_buttons->count;
   shm::wake_all(&g_buttons->changed);
   return 0;
+}
+
+// iOS 16's vsync notifications. Its CoreAnimation server draws a frame per vsync, told of each
+// by IOMobileFramebuffer (EnableVSyncNotifications: the notification port of type 5, then
+// selector 72 with {callback, refcon, 5, 0}). The driver answers with IOKit's async completion
+// (OSNotificationHeader64 + IOAsyncCompletionContent) whose six 32-bit arguments are the
+// vsync's time, that time again (egest_timestamp's clock is mach time here) and the frame
+// interval, read by IOMobileFramebufferVsyncNotifyFunc as three 64-bit values. 27.2.1 has no
+// such notifications. One is unread at most: a slow reader sees the latest vsync, not a queue.
+constexpr uint32_t kIomfbVsyncType = 5;
+struct Ios16Vsync {
+  std::mutex lock;
+  std::condition_variable changed;  // the client's port or callback came or went
+  uint32_t port = 0;  // the client's receive right, by name
+  uint64_t func = 0, refcon = 0;
+  pid_t sender = 0;
+};
+Ios16Vsync g_vsync16;
+std::atomic<uint64_t> g_glass16{0};  // when the host's screen last showed a swap, unread by the beat
+
+// When the swaps the host's display shows are on the glass, for the vsyncs' beat: what
+// carry_frame_info does for 27's frame info, which iOS 16 has not.
+void* watch_glass16(void*) {
+  int link = -1;
+  for (;;) {
+    gpu::Shown shown[gpulink::kShownMax];
+    const int n = gpu::shown(&link, shown, gpulink::kShownMax, 1000, 0);
+    if (n < 0) {
+      if (link >= 0) close(link);
+      link = -1;
+      if (n == -2) return nullptr;  // a host that tells of no swap: the beat runs free
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      continue;
+    }
+    for (int i = 0; i < n; ++i)
+      if (shown[i].glass_ns) g_glass16.store(shown[i].glass_ns, std::memory_order_relaxed);
+  }
+}
+
+void* send_vsyncs(void*) {
+  const uint64_t hz = hostlink::g_refresh_hz > 0 ? static_cast<uint64_t>(hostlink::g_refresh_hz) : 60;
+  const uint64_t interval = commpage::kFrequency / hz;
+  VsyncClock clock(1000000000ull / hz);
+  prctl(PR_SET_TIMERSLACK, 1ul);  // 50 us of it by default
+  logf("iokit: iOS 16 vsync at %llu Hz", (unsigned long long)hz);
+  uint64_t told = 0;
+  for (;;) {
+    {
+      // No client, no beat: the CPU sleeps while the panel is off or still.
+      std::unique_lock<std::mutex> hold(g_vsync16.lock);
+      while (!g_vsync16.port || !g_vsync16.func) g_vsync16.changed.wait(hold);
+    }
+    if (const uint64_t glass = g_glass16.exchange(0, std::memory_order_relaxed)) clock.observe(glass);
+    const uint64_t beat = clock.next(frames_now_ns());
+    const timespec at = {static_cast<time_t>(beat / 1000000000), static_cast<long>(beat % 1000000000)};
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &at, nullptr) == EINTR) {
+    }
+    uint32_t port;
+    uint64_t func, refcon;
+    {
+      std::lock_guard<std::mutex> hold(g_vsync16.lock);
+      port = g_vsync16.port;
+      func = g_vsync16.func;
+      refcon = g_vsync16.refcon;
+    }
+    if (!port || !func || ipc::peek(port, nullptr)) continue;
+    struct __attribute__((packed)) {
+      uint32_t bits, size, remote, local, voucher, id;
+      uint32_t content_size, type;
+      uint64_t refs[8];
+      int32_t result;
+      uint64_t args[6];
+    } m{};
+    m.bits = 20;  // MAKE_SEND
+    m.size = sizeof m;
+    m.remote = port;
+    m.id = 53;  // kOSNotificationMessageID
+    m.content_size = sizeof m.result + sizeof m.args;
+    m.type = 150;  // kIOAsyncCompletionNotificationType
+    m.refs[0] = port;
+    m.refs[1] = func;  // kIOAsyncCalloutFuncIndex
+    m.refs[2] = refcon;  // kIOAsyncCalloutRefconIndex
+    // The beat's own time, not that of this late wakeup: QuartzCore times its animations by it.
+    const uint64_t when = mach_time_of(beat);
+    m.args[0] = m.args[2] = when & 0xFFFFFFFFu;
+    m.args[1] = m.args[3] = when >> 32;
+    m.args[4] = interval & 0xFFFFFFFFu;
+    m.args[5] = interval >> 32;
+    const uint64_t r = ipc::kernel_send(port, 20, reinterpret_cast<const uint8_t*>(&m), sizeof m);
+    if (told < 3 || r) {
+      if (told < 3 || !said_before(0x1A6F5000ull)) logf("iokit: iOS 16 vsync to port %#x: %#llx", port, (unsigned long long)r);
+      ++told;
+    }
+  }
+}
+
+void ios16_vsync_port(uint32_t type, uint32_t port) {
+  if (type != kIomfbVsyncType) return;
+  std::lock_guard<std::mutex> hold(g_vsync16.lock);
+  g_vsync16.port = port;
+  g_vsync16.changed.notify_all();
+}
+
+void ios16_vsync_enable(const std::vector<uint64_t>& scalars) {
+  if (scalars.size() >= 3 && scalars[2] != kIomfbVsyncType)
+    logf("iokit: iOS 16 notifications of type %llu %s (pid %d)", (unsigned long long)scalars[2], scalars[0] ? "on" : "off",
+         proc::self_pid());
+  if (scalars.size() < 3 || scalars[2] != kIomfbVsyncType) return;
+  std::lock_guard<std::mutex> hold(g_vsync16.lock);
+  g_vsync16.func = scalars[0];
+  g_vsync16.refcon = scalars[1];
+  g_vsync16.changed.notify_all();
+  logf("iokit: iOS 16 vsync notifications %s (port %#x)", scalars[0] ? "on" : "off", g_vsync16.port);
+  if (scalars[0] && g_vsync16.sender != getpid()) {
+    pthread_t t;
+    if (create_host_thread(&t, nullptr, send_vsyncs, nullptr) == 0) {
+      pthread_detach(t);
+      g_vsync16.sender = getpid();
+      if (frame_info_told() && create_host_thread(&t, nullptr, watch_glass16, nullptr) == 0) pthread_detach(t);
+    }
+  }
 }
 
 void* deliver_buttons(void*) {
@@ -6655,6 +7109,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (!parse_matching(ms, &m)) { out.ret = kIOReturnBadArgument; return true; }
       std::vector<uint64_t> found = match_all(m);
       ILOG(kMissing, "IOKit match %s -> %zu", describe(m).c_str(), found.size());
+      if (found.empty() && identity::os_major() < 17) {
+        std::string what = describe(m);
+        if (!said_before(std::hash<std::string>()(what) ^ 0x1A6F00000000ull))
+          logf("iokit: iOS 16 matched nothing: %s", what.c_str());
+      }
       if (rq.id == 2873 || rq.id == 2880) out.ports.push_back(found.empty() ? 0 : ipc::io_object_port(found[0]));
       else out.ports.push_back(ipc::kobject_port(Kobj::kIoIterator, g_iters.add(std::move(found))));
       return true;
@@ -6871,6 +7330,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (log_on(Log::kMissing) &&
           (log_on(Log::kTrap) || !said_before(std::hash<std::string>()(nm) * 31 + static_cast<uint64_t>(node))))
         logf("IOKit property %s of %s: %s", nm.c_str(), g_nodes[node].name.c_str(), v ? "found" : "not found");
+      // XNU answers this name with the names of the entry's properties. iOS 16's libMobileGestalt
+      // looks device-tree properties up by the hash of their name in that list.
+      Value keys;
+      if (!v && (rq.id == 2879 || rq.id == 2889) && nm == "IORegistryEntryPropertyKeys" &&
+          identity::os_major() < 17 && identity::phone()) {
+        keys = gestalt_property_keys(node);
+        if (!keys.arr.empty()) v = &keys;
+      }
       if (!v) { out.ret = kIOReturnNotFound; return true; }
       std::vector<uint8_t> bytes;
       if (rq.id == 2805 || rq.id == 2855) {
@@ -7068,6 +7535,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       } else if (conn && g_nodes[conn->node].cls == "IOMobileFramebufferShim" && rd.u32() == kFrameInfoType) {
         std::lock_guard<std::mutex> hold(g_frame_info.lock);
         g_frame_info.notify_port = rq.nports ? rq.ports[0] : 0;
+      }
+      if (conn && g_nodes[conn->node].cls == "IOMobileFramebufferShim" && identity::os_major() < 17 &&
+          !identity::mac()) {
+        if (rq.data_size >= 4) ios16_vsync_port(rd.u32(), rq.nports ? rq.ports[0] : 0);
       }
       return true;
     case 2828: case 2821: case 2816: case 2832: case 2890: case 2851:
@@ -7643,9 +8114,55 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           }
         }
       } else if (cls == "IOMobileFramebufferShim") {
+        if (identity::os_major() < 17 && !said_before(0x1A6F0000ull | selector))
+          logf("iokit: iOS 16 IOMobileFramebuffer selector %u (scalars %zu, inband %zu, out %u/%u)", selector,
+               scalars.size(), inband.size(), scalar_out, inband_out);
         // The panel geometry (CLI --panel override or identity::get()). Everything else answers
         // success with zeros.
-        if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
+        if (selector == 3 && scalar_out >= 1 && identity::os_major() < 17) {
+          // GetLayerDefaultSurface(width, height) -> an IOSurface's send right
+          // (kern_GetLayerDefaultSurface, iOS 16): the surface iOS 16's software compositor
+          // draws the panel into and swaps. 27.2.1 makes its own and never asks. A BGRA
+          // surface of the panel's size, made as IOSurfaceRoot's create makes one.
+          iosurface::Props sp{};
+          sp.width = scalars.size() > 0 && scalars[0] ? scalars[0] : kPanelWidth;
+          sp.height = scalars.size() > 1 && scalars[1] ? scalars[1] : kPanelHeight;
+          sp.pixel_format = 0x42475241;  // 'BGRA'
+          sp.bytes_per_element = 4;
+          sp.element_width = sp.element_height = 1;
+          std::vector<uint64_t> so_scal;
+          std::vector<uint8_t> created;
+          int32_t r = iosurface::layout(sp) ? iosurface::method(0, {}, std::string(), &sp, so_scal, created)
+                                            : kIOReturnBadArgument;
+          uint32_t sid = 0;
+          if (!r && created.size() >= 0x1c) memcpy(&sid, created.data() + 0x18, 4);
+          std::vector<uint64_t> port_out;
+          std::vector<uint8_t> unused;
+          if (!r && sid) r = iosurface::method(35, {sid}, std::string(), nullptr, port_out, unused);
+          if (r || port_out.empty()) {
+            logf("iokit: iOS 16 GetLayerDefaultSurface %llux%llu failed: %#x", (unsigned long long)sp.width,
+                 (unsigned long long)sp.height, r);
+            out.ret = r ? r : kIOReturnNoMemory;
+            return true;
+          }
+          if (!said_before(0x1A6F1003ull))
+            logf("iokit: iOS 16 GetLayerDefaultSurface -> surface %u (%llux%llu)", sid,
+                 (unsigned long long)sp.width, (unsigned long long)sp.height);
+          oscal[0] = port_out[0];
+        } else if (selector == 72 && identity::os_major() < 17 && !identity::mac()) {
+          // EnableNotifications(callback, refcon, type, 0)
+          if (scalars.size() >= 3 && scalars[2] == kFrameInfoType) {
+            {
+              std::lock_guard<std::mutex> hold(g_frame_info.lock);
+              g_frame_info.func = scalars[0];
+              g_frame_info.refcon = scalars[1];
+            }
+            logf("iokit: iOS 16 frame info %s (told %d)", scalars[0] ? "on" : "off", frame_info_told());
+            frame_info_enable(scalars[0] != 0);
+          } else {
+            ios16_vsync_enable(scalars);
+          }
+        } else if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
           oscal[0] = kPanelWidth;
           oscal[1] = kPanelHeight;
         } else if (selector == 28 && scalar_out >= 1) {  // GetDotPitch
@@ -7684,12 +8201,13 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           oscal[0] = 1;
         } else if (selector == 25 && scalar_out >= 1) {  // GetPowerState
           oscal[0] = g_panel_on->load(std::memory_order_acquire);
-        } else if (selector == 74 && !scalars.empty() && scalar_out >= 2) {  // frame info: a name
+        } else if (selector == 74 && !scalars.empty() &&
+                   scalar_out >= (frame_info_by_message() ? 1u : 2u)) {  // frame info: a name
           // None where nothing tells when a swap was on the glass: the compositor's timer
           // then runs free, as it does on a display that reports no timing.
           if (frame_info_told() && scalars[0] < kFrameInfoCount) {
             oscal[0] = kFrameInfoCount;
-            oscal[1] = 1;  // by a data queue
+            if (scalar_out >= 2) oscal[1] = 1;  // by a data queue
             const char* name = kFrameInfoNames[scalars[0]];
             if (strlen(name) < inband_out) memcpy(obytes.data(), name, strlen(name));
           } else if (scalars[0] != 0) {
@@ -7737,7 +8255,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           // 0x2bc, 4 bytes each), the swap is shown once those it waits on are there.
           // On tvOS 24K312 and macOS 27.3 (sz >= 0x830), swap id / layer ids / rects / active_mask / event ports
           // are shifted by +0x40 relative to 27.2.1 (sz < 0x830).
-          const size_t delta = (identity::tv() || inband.size() >= 0x830) ? 0x40 : 0;
+          // iOS 16 (IOMobileFramebuffer of 20G81, a 0x46c-byte state): the swap id at 0x50,
+          // the layers' ids at 0x54, their rectangles at 0x64 and 0xc4: 0x48 before
+          // 27.2.1's. Its events' slots are elsewhere: none is read there (shown at once).
+          const bool ios16 = identity::os_major() < 17 && !identity::mac();
+          const ptrdiff_t delta = ios16 ? -0x48 : (identity::tv() || inband.size() >= 0x830) ? 0x40 : 0;
           // Before them the swap's timestamps, 8 bytes each from 0, as the framework's
           // IOMobileFramebufferSwapSetTimestamps leaves them by their type (1 first): mach
           // continuous times. The first is the presentation time the compositor asks for
@@ -7763,13 +8285,27 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           const bool mac = identity::mac();
           constexpr uint32_t kCursorLayer = 1u << 1;
           uint32_t active_mask = 0;
-          if (mac && inband.size() >= 0x150 + delta) {
+          if (mac && static_cast<ptrdiff_t>(inband.size()) >= 0x150 + delta) {
             memcpy(&active_mask, inband.data() + 0x14c + delta, sizeof active_mask);
           }
           // A cursor-only update can still name the previous desktop surface. Leave it
           // on screen instead of submitting another present for it. Keep the existing
           // surface selection for other masks, including requests without a mask.
           const bool cursor_only = active_mask == kCursorLayer;
+          if (ios16) {
+            static int told = 0, told_layer = 0;
+            const bool layered = !!ids[1] + !!ids[2] + !!ids[3] + !!ids[4] > 1;
+            if (told < 2 || (layered && told_layer < 3)) {
+              ++told;
+              if (layered) ++told_layer;
+              iosurface::Props sp{};
+              void* sb = nullptr;
+              bool have = ids[1] && iosurface::hold(ids[1], &sp, &sb);
+              if (have) iosurface::unhold(ids[1]);
+              logf("iokit: iOS 16 SwapEnd swap %u layers %u %u %u %u (layer 0: %s %lux%lu)", ids[0], ids[1], ids[2],
+                   ids[3], ids[4], have ? "surface" : "no surface", (unsigned long)sp.width, (unsigned long)sp.height);
+            }
+          }
           Swap swap;
           swap.id = ids[0];
           swap.requested = delta ? 0 : stamps[0];
@@ -7794,7 +8330,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           }
           // Each layer's rectangles: the part of its surface shown at 0xac and where on the
           // panel at 0x10c, 16 bytes a layer (x, y, width, height).
-          if (!cursor_only && inband.size() >= 0x14c + delta)
+          if (!cursor_only && static_cast<ptrdiff_t>(inband.size()) >= 0x14c + delta)
             for (int l = 0; l < 4; ++l) {
               if (!ids[l + 1]) continue;
               if (mac && l == 1) continue;
@@ -7811,7 +8347,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               }
               swap.layers.push_back(layer);
             }
-          if (inband.size() >= 0x2d0 + delta) {
+          if (!ios16 && static_cast<ptrdiff_t>(inband.size()) >= 0x2d0 + delta) {
             for (int slot = 0; slot < 5; ++slot) {
               uint32_t ports[2];
               uint64_t values[2];
@@ -7874,6 +8410,15 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         inband_out = static_cast<uint32_t>(plain.size());
         obytes.assign(plain.begin(), plain.end());
         aks::crypto::secure_zero(plain.data(), plain.size());
+      } else if (cls == "AppleKeyStore" && selector == 15 && identity::os_major() < 17 && !identity::mac() &&
+                 scalars.size() == 11 && scalars[6] != 0) {
+        // aks_change_secret_se(handle, u8, u32, old, size, new, size, ...) of iOS 16 with a new
+        // secret: a passcode. The keybag here never has one (selectors 7, 17 and 35 say so),
+        // and an answer of success leaves the system half with a passcode and half without.
+        // Refused, Settings says that it could not be set. An empty one (off) goes through.
+        logf("iokit: a passcode is refused: this keybag has none");
+        out.ret = kIOReturnNotPermitted;
+        return true;
       } else if (cls == "AppleKeyStore" && (selector == 17 || selector == 35)) {
         // selector 35 (aks_get_extended_device_state) is read by SpringBoard's MobileKeyBag
         // (-[SBFMobileKeyBag _queue_aksDeviceState]) with the same parser as 17; zeros parse as

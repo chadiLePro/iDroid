@@ -52,6 +52,7 @@ final class HostPrivilege {
     static final String KEY_MODE = "mode";
     private static final String KEY_AUTO_ROOT_AUTHORIZED = "auto_root_authorized";
     static final int REQUEST_CODE_SHIZUKU = 0x5348;
+    static final String SHIZUKU = "moe.shizuku.privileged.api";
 
     enum Mode {
         OFF("off"),
@@ -492,7 +493,7 @@ final class HostPrivilege {
         }
         if (context != null) {
             try {
-                Intent launch = context.getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+                Intent launch = context.getPackageManager().getLaunchIntentForPackage(SHIZUKU);
                 if (launch != null) {
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     context.startActivity(launch);
@@ -506,6 +507,33 @@ final class HostPrivilege {
 
     private static void onPrivilegeReady() {
         notifyListeners();
+        letShizukuStart(appContext);
+    }
+
+    /** Whether Shizuku is what the user chose, and is there. */
+    static boolean wantsShizuku(Context ctx) {
+        Mode m = getMode(ctx);
+        if (m == Mode.OFF || m == Mode.ROOT || (m == Mode.AUTO && isDirectRootAlive())) return false;
+        return ctx.getPackageManager().getLaunchIntentForPackage(SHIZUKU) != null;
+    }
+
+    /**
+     * Shizuku started over ADB starts itself after a reboot from Android 13 on where it may turn
+     * wireless debugging on: WRITE_SECURE_SETTINGS, which only a shell can give it.
+     */
+    private static void letShizukuStart(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < 33 || activeTier() != Tier.SHIZUKU_ADB
+                || ctx.getPackageManager().checkPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS, SHIZUKU)
+                        == PackageManager.PERMISSION_GRANTED
+                || !startGranted.compareAndSet(false, true)) return;
+        new Thread(() -> Log.w(TAG, "Shizuku may start itself after a reboot: " + shizuku(startCommand())),
+                "Shizuku start").start();
+    }
+
+    private static final AtomicBoolean startGranted = new AtomicBoolean();
+
+    static String[] startCommand() {
+        return new String[] {"/system/bin/pm", "grant", SHIZUKU, "android.permission.WRITE_SECURE_SETTINGS"};
     }
 
     private static void notifyListeners() {
@@ -525,6 +553,7 @@ final class HostPrivilege {
                         "Landroid/net/wifi/IWifiManager",
                         "Lcom/android/wifi/",
                         "Landroid/content/pm/IPackageManager",
+                        "Lcom/android/internal/telephony/ITelephony",
                         "Landroid/os/ServiceManager");
             } catch (Throwable t) {
                 Log.w(TAG, "HiddenApiBypass failed", t);
@@ -602,6 +631,357 @@ final class HostPrivilege {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /** Turns Android's Wi-Fi on or off. False: Android did not let it. */
+    static boolean setWifiEnabled(boolean on) {
+        if (activeTier() == Tier.DIRECT_ROOT) return rootSwitch(PrivilegeRootServer.CODE_WIFI_POWER, on);
+        IBinder wb = wrapShizukuService(Context.WIFI_SERVICE);
+        if (wb == null) return false;
+        IWifiManager svc = IWifiManager.Stub.asInterface(wb);
+        return svc != null && callSwitch(svc, "setWifiEnabled", -1, on);
+    }
+
+    private static final java.util.concurrent.atomic.AtomicInteger wifiSwitch =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * iOS's Wi-Fi switch, for Android's Wi-Fi: only the user moves it. The first time it asks for
+     * Shizuku's permission, whose answer it waits for. Where Android's Wi-Fi cannot be switched from
+     * here it opens Android's own switch. The last one called wins.
+     */
+    static void switchWifi(Context ctx, boolean on) {
+        int turn = wifiSwitch.incrementAndGet();
+        new Thread(() -> {
+            if (!askForPrivilege(ctx, turn)) return;
+            boolean done = isAvailable() && setWifiEnabled(on);
+            Log.w(TAG, "Wi-Fi " + (on ? "on" : "off") + " from iOS: " + done + ", " + activeTier());
+            if (!done) wifiPanel(ctx);
+        }, "Wi-Fi switch").start();
+    }
+
+    interface Joined { void done(boolean joined); }
+
+    /**
+     * Has Android join the network picked in iOS, with the shell's own command, which keeps its
+     * arguments from one Android version to the next. The command only starts it: whether Android
+     * is on the network is looked up. A later pick or switch ends the wait without an answer.
+     */
+    static void joinWifi(Context ctx, String ssid, String security, String key, Joined answer) {
+        int turn = wifiSwitch.incrementAndGet();
+        new Thread(() -> {
+            if (!askForPrivilege(ctx, turn)) return;
+            if (!isAvailable() || !shizuku(joinCommand(ssid, security, key))) {
+                answer.done(false);
+                wifiPanel(ctx);
+                return;
+            }
+            boolean on = false;
+            for (int i = 0; i < 40 && !on; i++) {
+                android.os.SystemClock.sleep(500);
+                if (wifiSwitch.get() != turn) return;
+                WifiInfo now = getPrivilegedConnectionInfo();
+                on = now != null && ("\"" + ssid + "\"").equals(now.getSSID());
+            }
+            Log.w(TAG, "the network picked in iOS: " + (on ? "joined" : "not joined"));
+            answer.done(on);
+        }, "Wi-Fi join").start();
+    }
+
+    private static final java.util.concurrent.atomic.AtomicInteger bluetoothSwitch =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Turns the phone's Bluetooth on or off, and answers whether it is so. The last one called wins. */
+    static void switchBluetooth(Context ctx, boolean on, Joined answer) {
+        int turn = bluetoothSwitch.incrementAndGet();
+        new Thread(() -> {
+            boolean done = false;
+            if (isAvailable() && shizuku(bluetoothCommand(on))) {
+                android.bluetooth.BluetoothAdapter adapter =
+                        ctx.getSystemService(android.bluetooth.BluetoothManager.class).getAdapter();
+                for (int i = 0; i < 30 && !done && adapter != null && bluetoothSwitch.get() == turn; i++) {
+                    done = adapter.isEnabled() == on;
+                    if (!done) android.os.SystemClock.sleep(200);
+                }
+            }
+            Log.w(TAG, "Bluetooth " + (on ? "on" : "off") + " from iOS: " + done + ", " + activeTier());
+            answer.done(done);
+        }, "Bluetooth switch").start();
+    }
+
+    static String[] bluetoothCommand(boolean on) {
+        return new String[] {"/system/bin/cmd", "bluetooth_manager", on ? "enable" : "disable"};
+    }
+
+    static String[] joinCommand(String ssid, String security, String key) {
+        String[] open = {"/system/bin/cmd", "wifi", "connect-network", ssid, security};
+        if (key.isEmpty()) return open;
+        String[] all = java.util.Arrays.copyOf(open, 6);
+        all[5] = key;
+        return all;
+    }
+
+    /** Runs a command as Shizuku. Its output is only read to its end: it may name the network. */
+    private static boolean shizuku(String[] command) {
+        return shizuku(command, null);
+    }
+
+    /** What the command writes goes to `text`, at most 256 KiB of it. */
+    private static boolean shizuku(String[] command, java.io.ByteArrayOutputStream text) {
+        Tier t = activeTier();
+        if (t != Tier.SHIZUKU_ROOT && t != Tier.SHIZUKU_ADB) return false;
+        try {
+            Method run = Shizuku.class.getDeclaredMethod("newProcess", String[].class, String[].class, String.class);
+            run.setAccessible(true);
+            java.lang.Process p = (java.lang.Process) run.invoke(null, command, null, null);
+            try (java.io.InputStream out = p.getInputStream()) {
+                byte[] b = new byte[1024];
+                for (int n; (n = out.read(b)) >= 0; )
+                    if (text != null && text.size() < 256 << 10) text.write(b, 0, n);
+            }
+            int exit = p.waitFor();
+            if (exit != 0) Log.w(TAG, command[command.length > 2 ? 2 : 0] + ": exit " + exit);
+            return exit == 0;
+        } catch (Throwable e) {
+            Log.w(TAG, "a command through Shizuku: " + (e.getCause() != null ? e.getCause() : e).getClass().getName());
+            return false;
+        }
+    }
+
+    /** Waits for the user's answer to Shizuku where it was not asked yet. False: a later switch took over. */
+    private static boolean askForPrivilege(Context ctx, int turn) {
+        if (!isAvailable()) {
+            if (getMode(ctx) == Mode.OFF && isShizukuRunning()) setMode(ctx, Mode.SHIZUKU, true);
+            else if (isShizukuRunning()) activateConfiguredBackend(true);
+            for (int i = 0; i < 60 && isShizukuRunning() && !isAvailable(); i++) {
+                if (wifiSwitch.get() != turn) return false;
+                android.os.SystemClock.sleep(500);
+            }
+        }
+        return wifiSwitch.get() == turn;
+    }
+
+    private static void wifiPanel(Context ctx) {
+        panel(ctx, R.string.wifi_needs_shizuku, android.provider.Settings.Panel.ACTION_WIFI);
+    }
+
+    private static void panel(Context ctx, int why, String action) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            android.widget.Toast.makeText(ctx, why, android.widget.Toast.LENGTH_LONG).show();
+            try {
+                ctx.startActivity(new Intent(action)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException e) {
+                Log.w(TAG, "no panel", e);
+            }
+        });
+    }
+
+    /** Turns the mobile data of a SIM card on or off. False: Android did not let it. */
+    static boolean setMobileData(int subscription, boolean on) {
+        if (activeTier() == Tier.DIRECT_ROOT) return rootSwitch(PrivilegeRootServer.CODE_MOBILE_DATA, on);
+        IBinder phone = wrapShizukuService(Context.TELEPHONY_SERVICE);
+        if (phone == null) return false;
+        try {
+            Object svc = Class.forName("com.android.internal.telephony.ITelephony$Stub")
+                    .getMethod("asInterface", IBinder.class).invoke(null, phone);
+            if (svc == null) return false;
+            return callSwitch(svc, "setDataEnabledForReason", subscription, on)   // Android 12
+                    || callSwitch(svc, "setUserDataEnabled", subscription, on);
+        } catch (Throwable e) {
+            Log.w("iDroid", "mobile data", e);
+            return false;
+        }
+    }
+
+    /** Whether iDroid may switch Android's settings; asks Shizuku for it where it was not asked yet. */
+    static boolean ready(Context ctx) {
+        return isAvailable() || (askForPrivilege(ctx, wifiSwitch.get()) && isAvailable());
+    }
+
+    /** Lets iDroid read how much data the phone used: Android's "Usage access", which its user can take back. */
+    static boolean allowUsageStats(Context ctx) {
+        return shizuku(new String[] {"/system/bin/cmd", "appops", "set", ctx.getPackageName(), "GET_USAGE_STATS", "allow"});
+    }
+
+    /** Turns Android's battery saver on or off. True: the command ran, not that Android did it. */
+    static boolean setBatterySaver(boolean on) {
+        return shizuku(new String[] {"/system/bin/cmd", "power", "set-mode", on ? "1" : "0"});
+    }
+
+    /** The battery service's own report, with the health Samsung counts; empty where it cannot be read. */
+    static String batteryReport() {
+        java.io.ByteArrayOutputStream text = new java.io.ByteArrayOutputStream();
+        if (!isAvailable() || !shizuku(new String[] {"/system/bin/dumpsys", "battery"}, text)) return "";
+        return new String(text.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** Turns Android's airplane mode on or off, with the shell's own command (Android 11). False: Android did not let it. */
+    static boolean setAirplaneMode(Context ctx, boolean on) {
+        shizuku(new String[] {"/system/bin/cmd", "connectivity", "airplane-mode", on ? "enable" : "disable"});
+        return airplaneMode(ctx) == on;
+    }
+
+    static boolean airplaneMode(Context ctx) {
+        return android.provider.Settings.Global.getInt(ctx.getContentResolver(),
+                android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
+    }
+
+    /** Android's own switch, where the airplane mode cannot be switched from here. */
+    static void airplanePanel(Context ctx) {
+        panel(ctx, R.string.airplane_needs_shizuku, android.provider.Settings.ACTION_AIRPLANE_MODE_SETTINGS);
+    }
+
+    static boolean setDataRoaming(int subscription, boolean on) {
+        Object phone = telephony();
+        return phone != null && callSwitch(phone, "setDataRoamingEnabled", subscription, on);
+    }
+
+    /** The network types the user lets the SIM card use, TelephonyManager.NETWORK_TYPE_BITMASK_*; 0: not known. */
+    static long networkTypes(int subscription) {
+        return readTypes(telephony(), "getAllowedNetworkTypesForReason", subscription);
+    }
+
+    /** The ones the phone's radio has; 0: not known. */
+    static long radioTypes(int subscription) {
+        return readTypes(telephony(), "getRadioAccessFamily", SubscriptionSlot.of(subscription));
+    }
+
+    private static final class SubscriptionSlot {
+        static int of(int subscription) {
+            return Build.VERSION.SDK_INT >= 29
+                    ? Math.max(0, android.telephony.SubscriptionManager.getSlotIndex(subscription)) : 0;
+        }
+    }
+
+    /** Lets the SIM card use 5G (iOS's rate 4) or nothing faster than LTE (3). */
+    static boolean setNetworkTypes(int subscription, int rate) {
+        Object phone = telephony();
+        long now = readTypes(phone, "getAllowedNetworkTypesForReason", subscription);
+        if (now == 0) return false;
+        long next = CellularMapping.allowed(now, rate);
+        if (next == now) return true;
+        IBinder pb = wrapShizukuService("package");
+        for (Method m : phone.getClass().getMethods()) {
+            if (!m.getName().equals("setAllowedNetworkTypesForReason")) continue;
+            m.setAccessible(true);
+            for (String pkg : candidateCallingPackages(effectiveUid(), pb)) {
+                Object[] args = typesArguments(m.getParameterTypes(), subscription, next, pkg);
+                if (args == null) break;
+                try {
+                    if (!Boolean.FALSE.equals(m.invoke(phone, args))) return true;
+                } catch (Throwable e) {
+                    Log.w(TAG, m.getName(), e.getCause() != null ? e.getCause() : e);
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Object telephony() {
+        Tier t = activeTier();
+        if (t != Tier.SHIZUKU_ROOT && t != Tier.SHIZUKU_ADB) return null;
+        IBinder phone = wrapShizukuService(Context.TELEPHONY_SERVICE);
+        if (phone == null) return null;
+        try {
+            return Class.forName("com.android.internal.telephony.ITelephony$Stub")
+                    .getMethod("asInterface", IBinder.class).invoke(null, phone);
+        } catch (Throwable e) {
+            Log.w(TAG, "telephony", e);
+            return null;
+        }
+    }
+
+    private static long readTypes(Object phone, String name, int of) {
+        if (phone == null) return 0;
+        IBinder pb = wrapShizukuService("package");
+        for (Method m : phone.getClass().getMethods()) {
+            if (!m.getName().equals(name)) continue;
+            m.setAccessible(true);  // the proxy's class is private
+            for (String pkg : candidateCallingPackages(effectiveUid(), pb)) {
+                Object[] args = typesArguments(m.getParameterTypes(), of, 0, pkg);
+                if (args == null) break;
+                try {
+                    Object types = m.invoke(phone, args);
+                    if (types instanceof Number) return Math.max(0, ((Number) types).longValue());
+                } catch (Throwable e) {
+                    Log.w(TAG, name, e.getCause() != null ? e.getCause() : e);
+                }
+            }
+        }
+        return 0;
+    }
+
+    /** As switchArguments, with network types (a long) in the place of on or off. */
+    static Object[] typesArguments(Class<?>[] types, int subscription, long mask, String pkg) {
+        Object[] args = new Object[types.length];
+        int ints = 0;
+        for (int i = 0; i < types.length; i++) {
+            if (types[i] == int.class) args[i] = ints++ == 0 ? subscription : 0;  // 0: the user's reason
+            else if (types[i] == long.class) args[i] = mask;
+            else if (types[i] == String.class) args[i] = pkg;
+            else return null;
+        }
+        return ints >= 1 && ints <= 2 ? args : null;
+    }
+
+    static void internetPanel(Context ctx) {
+        panel(ctx, R.string.data_needs_shizuku, android.provider.Settings.Panel.ACTION_INTERNET_CONNECTIVITY);
+    }
+
+    private static boolean rootSwitch(int code, boolean on) {
+        IBinder rb = directRootBinder;
+        if (rb == null) return false;
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(PrivilegeRootServer.DESCRIPTOR);
+            data.writeInt(on ? 1 : 0);
+            if (!rb.transact(code, data, reply, 0)) return false;
+            reply.readException();
+            return reply.readInt() != 0;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            reply.recycle();
+            data.recycle();
+        }
+    }
+
+    private static boolean callSwitch(Object service, String name, int subscription, boolean on) {
+        IBinder pb = wrapShizukuService("package");
+        for (Method m : service.getClass().getMethods()) {
+            if (!m.getName().equals(name)) continue;
+            m.setAccessible(true);  // the proxy's class is private
+            for (String pkg : candidateCallingPackages(effectiveUid(), pb)) {
+                Object[] args = switchArguments(m.getParameterTypes(), subscription, on, pkg);
+                if (args == null) break;
+                try {
+                    Object done = m.invoke(service, args);
+                    if (!Boolean.FALSE.equals(done)) return true;
+                } catch (Throwable e) {
+                    Log.w("iDroid", name, e.getCause() != null ? e.getCause() : e);
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The arguments of one of Android's switches, whose list changes with its version: the
+     * subscription and then the reason (0: the user) as int, on or off, the caller's package.
+     * Null for a list that is none of these.
+     */
+    static Object[] switchArguments(Class<?>[] types, int subscription, boolean on, String pkg) {
+        Object[] args = new Object[types.length];
+        int ints = 0, switches = 0;
+        for (int i = 0; i < types.length; i++) {
+            if (types[i] == int.class) args[i] = ints++ == 0 ? subscription : 0;
+            else if (types[i] == boolean.class) { args[i] = on; switches++; }
+            else if (types[i] == String.class) args[i] = pkg;
+            else return null;
+        }
+        return switches == 1 && ints <= 2 ? args : null;
     }
 
     static boolean startWifiScan() {

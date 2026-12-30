@@ -186,7 +186,18 @@ final class Gpu {
      * GPU out on purpose.
      */
     static boolean cpuAllowed(Context c, File home) {
-        return Device.current(c) != Device.VISION && (cpuChosen(c) || new File(home, "no-gpu").exists());
+        return Device.current(c) != Device.VISION && (cpuChosen(c) || new File(home, "no-gpu").exists() || cpuOnlySystem(c));
+    }
+
+    /**
+     * The phone's iOS 16: fwprep turns its window server to the CPU renderer
+     * (ios16CodePatches), which ikernel gives back where there is a GPU. Drawing it on the
+     * CPU stays a choice in Settings (cpuChosen), and a boot whose GPU host does not start
+     * falls back to it.
+     */
+    static boolean cpuOnlySystem(Context c) {
+        Device d = Device.current(c);
+        return d == Device.PHONE && d.version.startsWith("16.");
     }
 
     static final class Launch {
@@ -235,6 +246,8 @@ final class Gpu {
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
         if (!host.exists() || new File(home, "no-gpu").exists()) return Launch.NONE;
+        // iOS 16 drawn on the CPU where chosen in Settings (cpuOnlySystem).
+        if (cpuOnlySystem(c) && cpuChosen(c)) return Launch.NONE;
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
@@ -913,6 +926,16 @@ final class Gpu {
     private static List<String> options(Context c, File home, String socket, Device device, Attempt a, boolean enableCamera) {
         List<String> o = serviceOptions(home, socket, false, enableCamera);
         addRenderingEnvironment(o, device, a);
+        // iOS 16's window server hands a large opaque Metal layer (Maps' map) to the display as
+        // a layer of its own, beside the one it draws the rest of the screen in. The panel shows
+        // one picture a frame, so the map and its controls took turns. Drawn into one instead.
+        if (cpuOnlySystem(c)) Collections.addAll(o, "--system-env", "CA_DISABLE_DETACHED=1");
+        // "Smoother glass": Core Animation renders the backdrop that translucent "Liquid Glass"
+        // surfaces blur at half resolution, so each variable-blur render pass does about a quarter
+        // of the work. The blur hides the lower resolution, and nothing else on screen is touched,
+        // so opaque content keeps its full rate. Opt-in; takes effect on the next reboot of iOS.
+        if (c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean("smoother_glass", false))
+            Collections.addAll(o, "--system-env", "CA_BACKDROP_SCALE=0.5");
         // iOS draws as often as this screen refreshes, up to the rate the system allows.
         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
         // at 120 Hz): asking for it makes SurfaceFlinger repeat and drop frames unevenly.

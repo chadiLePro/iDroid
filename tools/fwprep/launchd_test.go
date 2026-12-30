@@ -3931,6 +3931,77 @@ func TestCellularJob(t *testing.T) {
 	}
 }
 
+// iOS 16's Cellular page: its daemon has CommCenter's services, and Settings shows the row.
+func TestCommCenterJob(t *testing.T) {
+	for version, want := range map[string]bool{"16.6.1": true, "26.1": false} {
+		root := t.TempDir()
+		cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+		rows := filepath.Join(root, "System/Library/PrivateFrameworks/PreferencesUI.framework/Settings.plist")
+		system := filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")
+		libexec := filepath.Join(root, "usr/libexec")
+		for _, dir := range []string{filepath.Dir(cache), filepath.Dir(rows), filepath.Dir(system), libexec,
+			filepath.Join(root, "private/var/db")} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, name := range []string{"idroid-daemon", "idroid-commcenter"} {
+			if err := os.WriteFile(filepath.Join(libexec, name), nil, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := func(file, key string) any {
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc map[string]any
+			if _, err := plist.Unmarshal(raw, &doc); err != nil {
+				t.Fatal(err)
+			}
+			return doc[key]
+		}
+		for file, doc := range map[string]any{
+			cache:  map[string]any{"LaunchDaemons": map[string]any{}},
+			system: map[string]any{"ProductVersion": version},
+			rows: map[string]any{"items": []any{
+				map[string]any{"id": "MOBILE_DATA_SETTINGS_ID", "requiredCapabilities": []any{"cellular-data"}},
+				map[string]any{"id": "INTERNET_TETHERING", "requiredCapabilities": []any{"cellular-data"}}}},
+		} {
+			if err := writePlist(file, doc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if err := ensureOwnJobs(root); err != nil {
+				t.Fatal(err)
+			}
+		}
+		job := read(cache, "LaunchDaemons").(map[string]any)[commCenterJobKey]
+		if want != reflect.DeepEqual(job, commCenterJob()) || !want && job != nil {
+			t.Errorf("%s: job = %#v", version, job)
+		}
+		items := read(rows, "items").([]any)
+		if hidden := items[0].(map[string]any)["requiredCapabilities"] != nil; hidden == want {
+			t.Error(version, "the Cellular row", items)
+		}
+		if items[1].(map[string]any)["requiredCapabilities"] == nil {
+			t.Error(version, "Personal Hotspot is shown")
+		}
+		// Two starts it did not outlive leave it out of the third, and only of that.
+		for start, there := range []bool{true, true, false, true} {
+			if err := ensureOwnJobs(root); err != nil {
+				t.Fatal(err)
+			}
+			countCommCenterTry(root)
+			job := read(cache, "LaunchDaemons").(map[string]any)[commCenterJobKey]
+			if (job != nil) != (there && want) {
+				t.Errorf("%s: start %d: job = %#v", version, start, job)
+			}
+		}
+	}
+}
+
 func TestEnsureMacDisplayOverride(t *testing.T) {
 	root := t.TempDir()
 	// Mark as macOS root for jobCmd without requiring a full launchd cache.
@@ -5395,6 +5466,44 @@ func TestMacUpgradeRepairsApplicationsModeAndFirmlinkAliases(t *testing.T) {
 		got, err := os.Readlink(linkPath)
 		if err != nil || got != "/"+rel {
 			t.Fatalf("Data alias %s = %q (%v), want %q", rel, got, err, "/"+rel)
+		}
+	}
+}
+
+// Beside the unified daemon, only iOS 16 keeps the cellular one.
+func TestCellularJobBesideDaemon(t *testing.T) {
+	for version, want := range map[string]bool{"16.6.1": true, "27.0": false} {
+		root := t.TempDir()
+		libexec := filepath.Join(root, "usr/libexec")
+		system := filepath.Join(root, "System/Library/CoreServices")
+		for _, dir := range []string{libexec, system} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, name := range []string{"idroid-daemon", "idroid-cellular"} {
+			if err := os.WriteFile(filepath.Join(libexec, name), nil, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writePlist(filepath.Join(system, "SystemVersion.plist"), map[string]any{"ProductVersion": version}); err != nil {
+			t.Fatal(err)
+		}
+		lds := map[string]any{cellularJobKey: "old", locationJobKey: "old"}
+		if !ownJobs(root, lds) {
+			t.Error(version, "nothing changed")
+		}
+		if _, has := lds[cellularJobKey]; has != want || lds[locationJobKey] != nil || lds[daemonJobKey] == nil {
+			t.Error(version, lds)
+		}
+		if ownJobs(root, lds) {
+			t.Error(version, "changed again")
+		}
+		if err := os.Remove(filepath.Join(libexec, "idroid-cellular")); err != nil {
+			t.Fatal(err)
+		}
+		if ownJobs(root, lds) != want || lds[cellularJobKey] != nil {
+			t.Error(version, "the job stayed without its daemon")
 		}
 	}
 }

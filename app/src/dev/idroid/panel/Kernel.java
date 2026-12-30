@@ -159,7 +159,7 @@ final class Kernel {
             Device current = Device.current(c);
             if (current == Device.MAC) activeMacPanelSpec = savedMacPanelSpec(c);
             if ((current == Device.PHONE || current == Device.MAC) && video == null)
-                video = VideoDecoderLink.reattach(home(c), current == Device.MAC);
+                video = VideoDecoderLink.reattach(home(c), videoGuest(c, current));
             // A recreated :watch process finds its guest still running: the clock relay
             // starts again only in a process that boots or reattaches, so restore it here
             // with the alarm choice that guest booted with.
@@ -182,7 +182,7 @@ final class Kernel {
         boolean customArgs = !extra.isEmpty();
         BootStats.CarPlayMode carPlay = BootStats.takeCarPlay(extra);
         if (!device.ios() && !device.tvos()) extra = BootStats.withoutPhonePackageFlags(extra);
-        java.util.List<String> decoders = takeDecoderOptions(extra, device == Device.MAC);
+        java.util.List<String> decoders = takeDecoderOptions(extra, videoGuest(c, device));
         String customSerial = serial(c);
         String bootSerial = resolveBootSerial(defaultSerial(c), customSerial, extra);
         SafeModeNotice.forget(c);
@@ -234,12 +234,13 @@ final class Kernel {
         File root = new File(home, "root");
         android.content.SharedPreferences panelPrefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
         boolean camera = device != Device.VISION
-                && (device != Device.PHONE || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true));
+                && (device != Device.PHONE || !safe && CameraLink.enabled(c));
         // Keep --packages enabled on non-safe iOS/tvOS boots so first-time online bootstrap
         // installation (postinst /bin/sh scripts and in-session terminal spawns) works without
         // a reboot; all --packages paths are no-ops when no bootstrap root exists, and --tweaks
         // stays gated separately below on an installed bootstrap + explicit opt-in.
-        boolean packages = !safe && (device.ios() || device == Device.TV);
+        // Its hooks are not made for iOS 16 (GuestFiles.install).
+        boolean packages = !safe && (device.ios() || device == Device.TV) && !Gpu.cpuOnlySystem(c);
         PhoneDisplay display = null, lighter = null;
         boolean autoQuality = false;
         String macPanelSpec = null;
@@ -249,12 +250,15 @@ final class Kernel {
             int points = prefs.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH);
             autoQuality = quality == PhoneDisplay.AUTO
                     && !PhoneDisplay.overrides(extra) && !PhoneDisplay.panel(extra);
+            // iOS 16 takes the island from the main screen's pixel height (2556), not from the
+            // registry: it is drawn at the 14 Pro's 1179 x 2556 (PhoneDisplay.island).
+            boolean island = Gpu.cpuOnlySystem(c) && panelPrefs.getBoolean("dynamic_island", false);
             try {
-                display = Device.phoneDisplay(c, points, quality).effective(extra);
+                display = (island ? PhoneDisplay.island() : Device.phoneDisplay(c, points, quality)).effective(extra);
                 // Drawn on the CPU (or on a small-floor/adapter GPU fallback when quality is Auto),
                 // every pixel is lighter: the same layout at 2x has 4/9 of 3x's. --phone-display in
                 // ikernel.args still decides either.
-                lighter = Device.phoneDisplay(c, points, 2).effective(extra);
+                lighter = island ? display : Device.phoneDisplay(c, points, 2).effective(extra);
             } catch (IllegalArgumentException e) {
                 return launchFailed(c, boot, "Invalid phone display option", e);
             }
@@ -435,7 +439,7 @@ final class Kernel {
         ended.delete();  // what an earlier system said as it ended
         final int thisBoot = generation;
         if (device == Device.PHONE || device == Device.MAC) {
-            video = VideoDecoderLink.forBoot(home, decoders, device == Device.MAC);
+            video = VideoDecoderLink.forBoot(home, decoders, videoGuest(c, device));
             if (video != null) cmd.addAll(beforeExtra, decoders);
         }
         try {
@@ -484,15 +488,23 @@ final class Kernel {
 
     // Extract these value-less flags before parsing serial, panel and GPU options.
     // A value or an argument to a guest executable is not a request to start a listener.
-    private static java.util.List<String> takeDecoderOptions(java.util.List<String> args, boolean mac) {
+    // iOS 16 always gets the H.264 decoder. Its own on the CPU still takes what the phone's declines.
+    static java.util.List<String> takeDecoderOptions(java.util.List<String> args, VideoDecoderLink.Guest guest) {
         java.util.List<String> requested = new java.util.ArrayList<>();
+        boolean ios16 = guest == VideoDecoderLink.Guest.IOS16, mac = guest == VideoDecoderLink.Guest.MAC;
+        if (ios16) requested.add("--avc-decoder");
         for (int i = 0; i < args.size() && args.get(i).startsWith("-"); ) {
             if (BootStats.decoderFlag(args.get(i))) {
                 String flag = args.remove(i);
-                if (mac || "--avc-decoder".equals(flag) || "--hevc-decoder".equals(flag)) requested.add(flag);
+                if (!ios16 && (mac || "--avc-decoder".equals(flag) || "--hevc-decoder".equals(flag))) requested.add(flag);
             } else i += BootStats.optionWidth(args.get(i));
         }
         return requested;
+    }
+
+    private static VideoDecoderLink.Guest videoGuest(Context c, Device device) {
+        if (device == Device.MAC) return VideoDecoderLink.Guest.MAC;
+        return Gpu.cpuOnlySystem(c) ? VideoDecoderLink.Guest.IOS16 : VideoDecoderLink.Guest.PHONE;
     }
 
     private static void closeVideo() {

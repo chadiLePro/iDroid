@@ -82,6 +82,17 @@ final class BatteryLink {
         link.put(record);
     }
 
+    /** Has the next record of a type go to ikernel also when it is the same as the last. */
+    static void forget(int magic) {
+        synchronized (BatteryLink.class) {
+            if (instance == null) return;
+            synchronized (instance.lock) {
+                instance.last.remove(magic);
+                instance.fresh.remove(magic);
+            }
+        }
+    }
+
     private void put(byte[] record) {
         int magic = ByteBuffer.wrap(record).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
         synchronized (lock) {
@@ -174,6 +185,55 @@ final class BatteryLink {
         b.putInt(charge);
         b.putInt(cycles);
         put(b.array());
+        if (status == BatteryManager.BATTERY_STATUS_CHARGING != charging) {
+            charging = !charging;
+            readAt = 0;
+        }
+        WORK.execute(this::publishHealth);
+    }
+
+    private static final int HEALTH_MAGIC = 0x48424449;  // 'IDBH', kernel/battery.h's Health
+    private static final long HEALTH_MS = 3_600_000;
+    private static final java.util.concurrent.ExecutorService WORK =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "battery health"));
+    private volatile boolean charging;
+    private volatile long readAt;                 // when Samsung's numbers were read; 0: not yet
+    private BatteryHealth health = BatteryHealth.parse("");  // on WORK
+
+    /** What Android tells of the battery itself: Samsung's numbers through Shizuku, once an hour. */
+    private void publishHealth() {
+        if (Device.current(app) != Device.PHONE) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (readAt == 0 || now - readAt > HEALTH_MS) {
+            String report = HostPrivilege.batteryReport();
+            if (!report.isEmpty()) {
+                readAt = now;
+                health = BatteryHealth.parse(report);
+                android.util.Log.w("iDroid", "battery: Samsung's health " + health.health + "%, cycles " + health.cycles);
+            }
+        }
+        long left = Build.VERSION.SDK_INT >= 28 && charging
+                ? app.getSystemService(BatteryManager.class).computeChargeTimeRemaining() : -1;
+        put(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(HEALTH_MAGIC)
+                .putInt(health.health).putInt(health.cycles).putInt(designCapacity())
+                .putInt(left > 0 && left < 172_800_000L ? (int) (left / 1000) : -1).array());
+    }
+
+    private static int design;
+
+    /** The battery's capacity as the phone's power profile has it, in mAh; -1: Android does not say. */
+    private int designCapacity() {
+        if (design != 0) return design;
+        design = -1;
+        try {
+            Class<?> profile = Class.forName("com.android.internal.os.PowerProfile");
+            Object p = profile.getConstructor(Context.class).newInstance(app);
+            double mah = (Double) profile.getMethod("getBatteryCapacity").invoke(p);
+            if (mah >= 1500 && mah <= 100000) design = (int) Math.round(mah);  // 1000: a profile left empty
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            android.util.Log.w("iDroid", "no power profile: " + e.getClass().getName());
+        }
+        return design;
     }
 
     /**

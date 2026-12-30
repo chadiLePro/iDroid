@@ -74,8 +74,8 @@ These are facts about the present, and the reason for the planned work below.
 - **Numbers have already diverged between `main` and a fork.** Since
   [carryseed](https://github.com/everettjf/carryseed) branched, both sides added to the same
   number spaces. GPU link operations 15, 16 and 17 are `kSwap`, `kShown` and `kFrameThread`
-  on `main` and the VideoToolbox messages there. Panel sensors 6, 7 and 8 are ambient light,
-  compass motion and location on `main`, and heading, north-referenced motion and a hinge
+  on `main` and the VideoToolbox messages there. Panel sensors 6 to 11 are ambient light,
+  compass motion, location, proximity, air pressure and steps here, 6, 7 and 8 the first three on `main`, and heading, north-referenced motion and a hinge
   angle there. A host of one cannot be used with an `ikernel` of the other.
 - **One argument per link**, each with its own name.
 - **Some links pass file descriptors** (`SCM_RIGHTS`): the GPU link's memory region and

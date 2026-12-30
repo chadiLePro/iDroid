@@ -75,12 +75,31 @@ void test_mac_codecs_and_is_service() {
   check(is_service(kService), "videocodecd is a service");
   check(is_service(kMacAerial), "WallpaperAerialsExtension is a service");
   check(is_service("/System/Applications/Photos.app/Contents/MacOS/Photos"), "Photos is a service");
+  const char* app = "/private/var/containers/Bundle/Application/9D1AB3FC-8DDB-4678-81D8-F5FD10CB47D8/A.app/A";
+  check(ios16_codecs(kIos16Service) == kAvc, "iOS 16 mediaserverd decodes H.264");
+  check(ios16_codecs(app) == 0, "an installed app is told of no hardware decoder");
+  check(ios16_codecs(nullptr) == 0 && ios16_codecs("/Applications/Photos.app/Photos") == 0, "other iOS 16 programs get none");
+  check(is_service(kIos16Service) && !is_service(app), "only mediaserverd may open the decoder device");
   check(!is_service(nullptr), "nullptr is not a service");
   check(!is_service("/System/Applications/Finder.app/Contents/MacOS/Finder"), "Finder is not a service");
 }
 
+// open(2) refuses a path in ikernel's own image, so the caller gets a copy of its own.
+void test_device_name() {
+  for (unsigned codec : {kAvc, kHevc, kVp9, kAv1}) {
+    DeviceName name(codec);
+    auto text = reinterpret_cast<uintptr_t>(name.text), object = reinterpret_cast<uintptr_t>(&name);
+    check(device_codec(name.text) == codec, "the device's name opens its codec");
+    check(text >= object && text < object + sizeof name, "the device's name is the caller's own copy");
+  }
+}
+
 void test_targets() {
-  check(sizeof(kTargets) / sizeof(kTargets[0]) == 2, "two built-in targets (iOS and macOS)");
+  check(sizeof(kTargets) / sizeof(kTargets[0]) == 3, "three built-in targets (iOS, macOS and iOS 16)");
+  check(kTargets[2].ios16 && !kTargets[2].mac && !kTargets[2].factory && !kTargets[2].hevc_factory &&
+            !kTargets[2].create_session && kTargets[2].registration && kTargets[2].resolve,
+        "iOS 16 only adds decoders, at the registration export");
+  check(!kTargets[0].ios16 && !kTargets[1].ios16, "the others keep their own hooks");
   check(!kTargets[0].mac && kTargets[1].mac, "target 0 is iOS, target 1 is macOS");
   check(kTargets[0].cache_fingerprint != kTargets[1].cache_fingerprint,
         "iOS and macOS fingerprints are distinct");
@@ -96,6 +115,7 @@ int main() {
   test_admitted();
   test_device_codec();
   test_mac_codecs_and_is_service();
+  test_device_name();
   test_targets();
   if (g_failures) {
     fprintf(stderr, "%d failure(s)\n", g_failures);

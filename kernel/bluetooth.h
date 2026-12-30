@@ -18,6 +18,11 @@ inline constexpr char kTransport[] = "BT_HCI_TRANSPORT=VIRT:VIRT:/dev/idroid-hci
 inline constexpr char kCommands[] = "/dev/idroid-hci-in";
 inline constexpr char kEvents[] = "/dev/idroid-hci-out";
 
+// Whether the app hears that iOS turned Bluetooth off ('O'), to turn the phone's own radio off too.
+inline bool power_notices = false;
+// For the log: what happened, and the HCI command it happened with, or 0.
+inline void (*note)(const char* what, unsigned opcode) = nullptr;
+
 int open_endpoint(bool commands, int flags);
 
 }  // namespace idroid::bluetooth

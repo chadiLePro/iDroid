@@ -273,6 +273,24 @@ void test_init_enable_and_wait() {
   check(battery::wait_for_report(), "wait_for_report returns true once a report exists");
 }
 
+void test_health() {
+  battery::Details d{};
+  battery::report(make_report(50, 2000, 0, 3));
+  check(battery::details(&d) && d.health == -1 && d.design == -1 && d.full == 4000, "not known before the app tells");
+  battery::Report none = make_report(50, 2000, 0, 3);
+  none.cycles = 0;
+  battery::report(none);
+  battery::health({98, 250, 4900, 600});
+  check(battery::details(&d) && d.health == 98 && d.report.cycles == 250 && d.design == 4900 && d.charge_seconds == 600,
+        "the maker's health and cycles");
+  battery::health({101, 1, 4900, -1});
+  battery::health({0, 1, 4900, -1});
+  check(battery::details(&d) && d.health == 98, "no health that cannot be");
+  none.cycles = 12;
+  battery::report(none);
+  check(battery::details(&d) && d.report.cycles == 12, "Android's own count goes first");
+}
+
 void test_full_charge_edge_cases() {
   battery::Report out{};
   int64_t full = 0;
@@ -475,6 +493,7 @@ int main() {
   test_init_enable_and_wait();
   test_full_charge_edge_cases();
   test_interest_errors_delivery_and_pruning();
+  test_health();
 
   if (g_failures) {
     fprintf(stderr, "%d failed\n", g_failures);

@@ -31,7 +31,12 @@
 
 static std::atomic<int> g_recoveries{0};
 static bool vision_guest;
-namespace idroid::identity { bool vision() { return vision_guest; } }
+static int guest_major = 27;
+namespace idroid::identity {
+bool vision() { return vision_guest; }
+bool phone() { return true; }
+int os_major() { return guest_major; }
+}
 
 namespace idroid {
 void logf(const char* fmt, ...) {
@@ -954,11 +959,16 @@ int main() {
         deferred_old.track(D::kTracked | D::kIdleExit | D::kDefer, now - 250 * kSec);
         D launching_ie{};
         launching_ie.track(D::kTracked | D::kIdleExit | D::kLaunching, 10 * kSec);
+        // iOS 16's collects steps only while it runs.
+        const char* healthd = "/System/Library/Frameworks/HealthKit.framework/healthd";
         if (proc::is_reapable_idle_exit("/usr/libexec/passd", no_idle_exit, ms_default, now, 120 * kSec) ||
             proc::is_reapable_idle_exit("/usr/libexec/passd", deferred, ms_default, now, 120 * kSec) ||
             !proc::is_reapable_idle_exit("/usr/libexec/passd", deferred_old, ms_default, now, 120 * kSec) ||
             proc::is_reapable_idle_exit("/usr/libexec/passd", launching_ie, ms_default, now, 120 * kSec) ||
             proc::is_reapable_idle_exit("/usr/libexec/idroid-dns", ready_ie, ms_default, now, 120 * kSec) ||
+            !proc::is_reapable_idle_exit(healthd, ready_ie, ms_default, now, 120 * kSec) ||
+            (guest_major = 16, proc::is_reapable_idle_exit(healthd, ready_ie, ms_default, now, 120 * kSec)) ||
+            (guest_major = 27, false) ||
             proc::is_reapable_idle_exit("/usr/libexec/chronod", ready_ie, ms_promoted, now, 120 * kSec) ||
             proc::is_reapable_idle_exit("/usr/libexec/chronod", ready_ie, ms_assert, now, 120 * kSec) ||
             proc::is_reapable_idle_exit("/usr/libexec/chronod", ready_ie, ms_elev_now, now, 120 * kSec) ||

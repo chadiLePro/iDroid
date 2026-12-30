@@ -23,6 +23,25 @@ struct Report {
   int32_t charge;       // mAh left; -1: not known
   int32_t cycles;       // -1: not known
 };
+// What Android tells of the battery itself, on the same link as an 'IDBH' record; -1: not known.
+struct Health {
+  int32_t health;          // percent of the design capacity, as the phone's maker counts it
+  int32_t cycles;          // as Report's, where Android's own count is missing
+  int32_t design;          // mAh
+  int32_t charge_seconds;  // until it is full, while it charges
+};
+inline constexpr uint32_t kHealthMagic = 0x48424449;  // 'IDBH'
+void health(const Health& h);
+
+// All of it, for Settings' Battery page: sysctl net.idroid.battery (guest/panel/Battery16.c).
+struct Details {
+  Report report;
+  int32_t health, design, charge_seconds;
+  int32_t full;  // mAh, worked out from the charge left; 0: not known
+};
+static_assert(sizeof(Details) == 52);
+bool details(Details* out);
+
 inline constexpr int32_t kStatusCharging = 2, kStatusFull = 5;  // BatteryManager's
 
 // The reading every process shares: made once, before the first fork.

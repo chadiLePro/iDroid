@@ -2,6 +2,8 @@
 
 #include "iosurface.h"
 
+#include "identity.h"
+
 #include <mutex>
 #include <new>
 
@@ -1060,7 +1062,46 @@ void drop_global(uint32_t id, bool counted = false) {
 
 // The create/lookup reply ("lock result"): 0x88 bytes, then one 0x98-byte record per
 // plane (at least one).
+// iOS 16's (IOSurface.framework of 20G81, read by its IOSurfaceClientGet* at +0x68 in the
+// client): 0xa68 bytes, a 0x68-byte header and 0x80-byte plane records, 32-bit sizes.
+void reply_ios16(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& out) {
+  out.assign(0xa68, 0);
+  uint8_t* b = out.data();
+  auto u64 = [&](size_t off, uint64_t v) { memcpy(b + off, &v, 8); };
+  auto u32 = [&](size_t off, uint64_t v) { const uint32_t w = static_cast<uint32_t>(v); memcpy(b + off, &w, 4); };
+  auto u16 = [&](size_t off, uint16_t v) { memcpy(b + off, &v, 2); };
+  u64(0x00, l.addr + kStatePage);
+  u64(0x08, l.addr);
+  u64(0x10, l.addr + kState2);
+  u32(0x18, id);
+  u32(0x1c, p.alloc_size);
+  u32(0x20, p.width);
+  u32(0x24, p.height);
+  u32(0x28, p.bytes_per_row);
+  u32(0x2c, p.offset);
+  u32(0x30, p.pixel_format);
+  u32(0x38, p.plane_count);
+  u16(0x40, p.bytes_per_element);
+  b[0x42] = p.element_width;
+  b[0x43] = p.element_height;
+  u32(0x44, p.cache_mode);
+  u64(0x58, 0x100001000ull + id);  // trace id
+  for (uint32_t i = 0; i < p.plane_count && i < 5; ++i) {
+    const size_t o = 0x68 + i * 0x80ull;
+    const Plane& pl = p.planes[i];
+    u32(o + 0x00, pl.width);
+    u32(o + 0x04, pl.height);
+    u32(o + 0x0c, pl.offset);
+    u32(o + 0x10, pl.bytes_per_row);
+    u32(o + 0x14, pl.size);
+    u16(o + 0x18, pl.bytes_per_element);
+    b[o + 0x1a] = pl.element_width;
+    b[o + 0x1b] = pl.element_height;
+  }
+}
+
 void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& out) {
+  if (identity::os_major() < 17 && !identity::mac()) return reply_ios16(p, id, l, out);
   uint32_t n = p.plane_count ? p.plane_count : 1;
   out.assign(0x88 + n * 0x98ull, 0);
   uint8_t* b = out.data();
@@ -1693,6 +1734,16 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       // or the GPU host's linear images' alignment where it is more (gpu::surface_row_alignment),
       // as reims-vgpu's guest kext updates IOSurfaceRoot's limits with it.
       const uint32_t mask = gpu::surface_row_alignment() - 1;
+      if (identity::os_major() < 17 && !identity::mac()) {
+        // iOS 16's (_iosConnectInitalize: 24 bytes, all 32-bit; a version other than 1 at
+        // 0x16 closes IOSurface.framework's connection, and no surface is ever looked up).
+        struct_out.assign(24, 0);
+        const uint32_t v16[5] = {mask, mask, 16384 * 16, 16384, 16384};
+        memcpy(struct_out.data(), v16, sizeof v16);
+        const uint16_t one16 = 1;
+        memcpy(struct_out.data() + 0x16, &one16, 2);
+        return 0;
+      }
       uint32_t align_masks[2] = {mask, mask};
       memcpy(struct_out.data(), align_masks, sizeof align_masks);
       uint64_t v[3] = {16384ull * 16, 16384, 16384};

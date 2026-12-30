@@ -28,6 +28,47 @@ using Factory = int (*)(unsigned, Ref, Ref*);
 constexpr unsigned kX420 = 0x78343230;  // 10-bit video-range bi-planar YCbCr
 constexpr bool packet_codec(unsigned codec) { return codec == kVp9 || codec == kAv1; }
 
+void log_line(const char* msg, Size len) {
+#ifdef __aarch64__
+  register long x0 asm("x0") = kLogFd;
+  register long x1 asm("x1") = reinterpret_cast<long>(msg);
+  register long x2 asm("x2") = static_cast<long>(len);
+  register long x8 asm("x8") = 64;  // Linux aarch64 __NR_write
+  asm volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
+#else
+  (void)msg;
+  (void)len;
+#endif
+}
+
+// What became of a decoder on iOS 16, where nobody can attach a debugger. The first lines are enough.
+void note(const char* step, unsigned a = 0, unsigned b = 0) {
+  static unsigned told = 0;
+  if (!active.ios16 || __atomic_fetch_add(&told, 1, __ATOMIC_RELAXED) >= 60) return;
+  char line[128];
+  Size n = 0;
+  auto text = [&](const char* t) {
+    while (*t && n < sizeof(line) - 1) line[n++] = *t++;
+  };
+  auto number = [&](unsigned v) {
+    char digits[10];
+    int k = 0;
+    do digits[k++] = static_cast<char>('0' + v % 10);
+    while (v /= 10);
+    while (k && n < sizeof(line) - 1) line[n++] = digits[--k];
+  };
+  text("ikernel: video decoder: ");
+  text(step);
+  if (a || b) {
+    text(" ");
+    number(a);
+    text(" ");
+    number(b);
+  }
+  line[n++] = '\n';
+  log_line(line, n);
+}
+
 template <class F>
 F symbol(const char* name) {
   auto resolve = reinterpret_cast<Ref (*)(Ref, const char*)>(active.resolve);
@@ -129,8 +170,8 @@ struct Api {
   }
 
   int connect(unsigned codec) const {
-    const char* path = codec == kVp9 ? kVp9Device : codec == kAv1 ? kAv1Device : codec == kHevc ? kHevcDevice : kDevice;
-    return open(path, 2);  // O_RDWR
+    DeviceName path(codec);
+    return open(path.text, 2);  // O_RDWR
   }
 };
 
@@ -423,6 +464,7 @@ struct Video {
   // The reply stream has no resynchronization marker. Complete previously
   // accepted tokens once and never reuse this session after a partial transfer.
   int fail(int rc, unsigned current = 0) {
+    if (!cancelled()) note("stopped, sent received", submitted, delivered);
     stop();
     for (auto& slot : pending) {
       Pending p = slot;
@@ -474,8 +516,12 @@ int start(Ref obj, Ref session, Ref format) {
   if (v.cancelled() || v.format) return kUnsupported;
   v.session = session;
   v.format = v.api.CFRetain(format);
-  if (!v.configure()) return v.fail(kUnsupported);
+  if (!v.configure()) {
+    note("stream refused, width height", v.width, v.height);
+    return v.fail(kUnsupported);
+  }
   int rc = v.attributes();
+  note(rc ? "pixel buffers refused, width height" : "playing, width height", v.width, v.height);
   return rc ? v.fail(rc) : 0;
 }
 
@@ -631,14 +677,23 @@ static int create_decoder(unsigned type, Ref allocator, Ref* out, unsigned codec
   auto original = reinterpret_cast<Factory>(codec == kHevc ? active.hevc_factory : active.factory);
   auto fallback = [&]() -> int { return original ? original(type, allocator, out) : kUnsupported; };
   Api api{};
-  if (!api.load(codec)) return fallback();
+  if (!api.load(codec)) {
+    note("a function is missing");
+    return fallback();
+  }
   int fd = api.connect(codec);
-  if (fd < 0) return fallback();
+  if (fd < 0) {
+    auto error = symbol<int* (*)()>("__error");
+    note("Android took no connection, error", error ? *error() : 0);
+    return fallback();
+  }
   int rc = api.CMDerivedObjectCreate(allocator, &table, api.VTVideoDecoderGetClassID(), out);
   if (rc) {
+    note("VideoToolbox made no object, -error", -rc);
     api.close(fd);
     return rc;
   }
+  note("created");
   Video* v = api.CMBaseObjectGetDerivedStorage(*out);
   *v = {};
   v->api = api;
@@ -653,19 +708,6 @@ static int create_vp9(unsigned type, Ref allocator, Ref* out) { return create_de
 static int create_av1(unsigned type, Ref allocator, Ref* out) { return create_decoder(type, allocator, out, kAv1); }
 
 namespace {
-void log_line(const char* msg, Size len) {
-#ifdef __aarch64__
-  register long x0 asm("x0") = kLogFd;
-  register long x1 asm("x1") = reinterpret_cast<long>(msg);
-  register long x2 asm("x2") = static_cast<long>(len);
-  register long x8 asm("x8") = 64;  // Linux aarch64 __NR_write
-  asm volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
-#else
-  (void)msg;
-  (void)len;
-#endif
-}
-
 bool register_rated_decoder(unsigned codec, Factory factory) {
   auto cfStr = symbol<Ref (*)(Ref, const char*, uint32_t)>("CFStringCreateWithCString");
   auto cfNum = symbol<Ref (*)(Ref, long, const void*)>("CFNumberCreate");
@@ -700,30 +742,30 @@ bool register_rated_decoder(unsigned codec, Factory factory) {
   return ok;
 }
 
-void register_mac_decoders() {
+void register_rated_decoders() {
   // macOS otherwise filters out VP9 before consulting our decoder factory.
-  if (active.mac_codecs & kVp9) {
+  if (active.codecs & kVp9) {
     auto enable = symbol<void (*)(unsigned)>("VTRegisterSupplementalVideoDecoderIfAvailable");
     if (enable) enable(0x76703039u /*vp09*/);
   }
-  if ((active.mac_codecs & kAvc) && register_rated_decoder(0x61766331u /*avc1*/, create)) {
+  if ((active.codecs & kAvc) && register_rated_decoder(0x61766331u /*avc1*/, create)) {
     registered.fetch_or(kAvc, std::memory_order_release);
-    static constexpr char msg[] = "ikernel: registered Android AVC decoder for macOS\n";
+    static constexpr char msg[] = "ikernel: registered Android AVC decoder\n";
     log_line(msg, sizeof(msg) - 1);
   }
-  if ((active.mac_codecs & kHevc) && register_rated_decoder(0x68766331u /*hvc1*/, create_hevc)) {
+  if ((active.codecs & kHevc) && register_rated_decoder(0x68766331u /*hvc1*/, create_hevc)) {
     registered.fetch_or(kHevc, std::memory_order_release);
-    static constexpr char msg[] = "ikernel: registered Android HEVC decoder for macOS\n";
+    static constexpr char msg[] = "ikernel: registered Android HEVC decoder\n";
     log_line(msg, sizeof(msg) - 1);
   }
-  if ((active.mac_codecs & kVp9) && register_rated_decoder(0x76703039u /*vp09*/, create_vp9)) {
+  if ((active.codecs & kVp9) && register_rated_decoder(0x76703039u /*vp09*/, create_vp9)) {
     registered.fetch_or(kVp9, std::memory_order_release);
-    static constexpr char msg[] = "ikernel: registered Android VP9 decoder for macOS\n";
+    static constexpr char msg[] = "ikernel: registered Android VP9 decoder\n";
     log_line(msg, sizeof(msg) - 1);
   }
-  if ((active.mac_codecs & kAv1) && register_rated_decoder(0x61763031u /*av01*/, create_av1)) {
+  if ((active.codecs & kAv1) && register_rated_decoder(0x61763031u /*av01*/, create_av1)) {
     registered.fetch_or(kAv1, std::memory_order_release);
-    static constexpr char msg[] = "ikernel: registered Android AV1 decoder for macOS\n";
+    static constexpr char msg[] = "ikernel: registered Android AV1 decoder\n";
     log_line(msg, sizeof(msg) - 1);
   }
 }
@@ -745,10 +787,17 @@ int register_ios_hevc(unsigned type, Ref info, void* original_factory) {
   return rc;
 }
 
+int register_ios16(unsigned type, Ref info, void* factory) {
+  auto reg = reinterpret_cast<int (*)(unsigned, Ref, Factory)>(active.registration);
+  int rc = reg(type, info, reinterpret_cast<Factory>(factory));
+  register_rated_decoders();
+  return rc;
+}
+
 int mac_create_session(void* a0, void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
   int expected = 0;
   if (mac_reg_state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
-    register_mac_decoders();
+    register_rated_decoders();
     mac_reg_state.store(2, std::memory_order_release);
   } else {
     while (mac_reg_state.load(std::memory_order_acquire) != 2) asm volatile("yield");

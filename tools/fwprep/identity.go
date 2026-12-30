@@ -32,6 +32,10 @@ var panels = map[string][3]int{
 	"iPad14,1": {1488, 2266, 326}, "iPad14,2": {1488, 2266, 326},
 }
 
+// uname's version string of the 27 systems. ikernel's default is the phone's, iOS 16.6.1,
+// which writes no identity; every other device names its own.
+const kernelVersion27 = "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110"
+
 // writeIdentity writes or removes the identity beside the registry in dir, which is
 // System/Library/Caches/idroid of a root (or of a directory with nothing else in it).
 func writeIdentity(dir string, dt *dtNode) error {
@@ -69,6 +73,9 @@ func writeIdentity(dir string, dt *dtNode) error {
 	if b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")); err == nil {
 		if _, err := plist.Unmarshal(b, &sv); err == nil {
 			lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
+			if strings.HasPrefix(sv.ProductVersion, "27.") {
+				lines = append(lines, "kern_version="+kernelVersion27)
+			}
 		}
 	}
 	if p, ok := panels[model]; ok {

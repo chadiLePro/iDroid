@@ -506,6 +506,7 @@ public class MainActivity extends Activity {
         }
         link = new PanelLink(panel, this, gamepad);
         panel.setLink(link);
+        if (device == Device.PHONE) Steps.ask(this);  // before the next: only where that was asked already
         if (device.ios()) LocationLink.ask(this);  // where it is, for iOS's Location Services (asked once)
         else if (device == Device.MAC) LocationLink.askWifi(this);  // real SSID in macOS Wi-Fi
         if (device.ios()) {
@@ -514,6 +515,7 @@ public class MainActivity extends Activity {
                 int boot = Kernel.generation();
                 runOnUiThread(() -> {
                     bluetooth.reconcile();
+                    LowPower.update(this);
                     if (device == Device.PHONE) {
                         watchReadyBoot = boot;
                         floatWatchIfReady();
@@ -548,6 +550,7 @@ public class MainActivity extends Activity {
             root.addView(performance, overlayParams);
         }
         setContentView(root);
+        if (!(this instanceof WatchActivity)) appLock = new AppLock(this, this::updatePip);
         if (device == Device.PHONE && hasPip(this)) panel.onLayout(this::updatePip);
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
@@ -563,7 +566,14 @@ public class MainActivity extends Activity {
         else pendingQuickActions = savedInstanceState.getBoolean("pending_quick_actions", false);
         UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
         if (savedInstanceState == null) maybeWarnBatteryOptimization();
+        if (phone) shizuku = new ShizukuStart(this, () -> {
+            unpinIfPinned();
+            pinAttemptedThisVisit = false;  // pinned again on the way back
+        });
     }
+
+    private ShizukuStart shizuku;
+    private AppLock appLock;  // iDroid's own code, fingerprint or face (none on the watch)
 
     private Dialogs.Modal batteryDialog;
 
@@ -1314,7 +1324,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean wantsPip() {
-        return Device.current(this) == Device.PHONE && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
+        return Device.current(this) == Device.PHONE && (appLock == null || !appLock.locked()) && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
     }
 
     // Use the displayed panel, excluding any letterboxing. The guest keeps its boot geometry.
@@ -1522,6 +1532,8 @@ public class MainActivity extends Activity {
             return;
         }
         resumed = true;
+        if (shizuku != null) shizuku.resumed(true);
+        if (appLock != null) appLock.resumed();
         if (batteryDialog != null && Setup.batteryUnrestricted(this)) {
             batteryDialog.dismiss();
             batteryDialog = null;
@@ -1571,6 +1583,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        if (shizuku != null) shizuku.resumed(false);
         if (visionKeyboard != null) visionKeyboard.close();
         bluetooth.focus(false);
         returnKey.cancel();
@@ -1627,6 +1640,7 @@ public class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         started = true;
+        if (appLock != null) appLock.started();
         startGeneration++;
         volumeHandler.removeCallbacks(stopLinkWhenLockSettles);  // back: the link stays
         linkRetiring = false;
@@ -1641,6 +1655,7 @@ public class MainActivity extends Activity {
         else registerReceiver(powerSaveMode, powerSaveFilter);
         registerLockReceiver();
         refreshPowerState();
+        LowPower.update(this);
         if (orientationLock != null) orientationLock.start();
         android.view.Display startDisplay = currentDisplay();
         lastDisplayRotationState = displayRotationState(startDisplay);
@@ -1843,6 +1858,7 @@ public class MainActivity extends Activity {
         public void onReceive(android.content.Context context, android.content.Intent intent) {
             powerSave = powerManager != null && powerManager.isPowerSaveMode();
             syncDisplayRefreshRate();
+            LowPower.update(context);
         }
     };
 
@@ -1892,6 +1908,8 @@ public class MainActivity extends Activity {
                 LocationLink.start(this);
             if (cur == Device.MAC)
                 WifiLink.refresh();
+        } else if (request == Steps.REQUEST) {
+            if (results.length != 0) Steps.asked(this);
         } else if (request == BluetoothPower.PERMISSION)
             bluetooth.permissionResult(results.length > 0);
         else if (request == BluetoothPairing.PERMISSION)
@@ -2028,6 +2046,7 @@ public class MainActivity extends Activity {
             failure.leave(isChangingConfigurations() || recreatingAfterRestart);
         if (timerWake != null) { timerWake.stop(); timerWake = null; }
         started = false;
+        if (appLock != null) appLock.stopped();
         if (passwordWarning != null) {
             passwordWarning.dismiss();
             passwordWarning = null;
@@ -2092,6 +2111,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (appLock != null) appLock.destroyed();
         // A replacement activity owns the guest now: a settling lock or deferred
         // link stop from this one must not lock its guest or retire its link.
         volumeHandler.removeCallbacks(stopLinkWhenLockSettles);
@@ -2100,6 +2120,7 @@ public class MainActivity extends Activity {
         if (phone) getSharedPreferences("panel", MODE_PRIVATE)
                 .unregisterOnSharedPreferenceChangeListener(lockPrefChanged);
         unregisterLockReceiver();
+        if (shizuku != null) shizuku.close();
         if (visible == self) visible = null;
         self.clear();
         if (Kernel.onEnd == end) Kernel.onEnd = null;

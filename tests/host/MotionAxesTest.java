@@ -757,7 +757,20 @@ public final class MotionAxesTest {
               "early rate change before first attitude preserves pending identity filter");
     }
 
+    private static void testRawSlowdown() {
+        check(MotionAxes.mayWait(5000, 1_000_000), "a much slower rate waits");
+        check(!MotionAxes.mayWait(5000, 10_000), "the gate does not thin 100 Hz: at once");
+        check(!MotionAxes.mayWait(1_000_000, 5000), "faster: at once");
+        check(!MotionAxes.mayWait(5000, 0) && !MotionAxes.mayWait(0, 1_000_000), "off and on: at once");
+        // What iOS gets of 200 Hz samples while the slower rate waits.
+        MotionAxes.RateGate gate = new MotionAxes.RateGate();
+        int sent = 0;
+        for (long ns = 5_000_000L; ns <= 3_000_000_000L; ns += 5_000_000L) if (gate.accept(ns, 1_000_000)) sent++;
+        check(sent >= 3 && sent <= 4, "one a second, not 200: " + sent);
+    }
+
     public static void main(String[] args) {
+        testRawSlowdown();
         testVectorRemap();
         testFlatFromGravity();
         testIdleSampling();

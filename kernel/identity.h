@@ -14,10 +14,10 @@ struct Identity {
   char board[32] = "D27AP";             // hw.model, hw.target
   char target_type[32] = "D27";         // hw.targettype
   char hostname[32] = "iPhone";
-  char os_build[32] = "24B156";         // kern.osversion
-  char os_version[32] = "27.2.1";       // kern.osproductversion
+  char os_build[32] = "20G81";         // kern.osversion
+  char os_version[32] = "16.6.1";       // kern.osproductversion
   char kern_version[192] =
-      "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110";
+      "Darwin Kernel Version 22.6.0: Wed Jun 28 20:52:14 PDT 2023; root:xnu-8796.142.1~1/RELEASE_ARM64_T8110";
   uint32_t panel_width = 1170, panel_height = 2532, panel_ppi = 460;
   // The architecture subtype reported by hw.cpusubtype and host_info: arm64e (2) on the
   // existing firmwares, arm64e_x1 (12) on an Armv9.5 firmware.
@@ -48,5 +48,7 @@ bool mac();
 // Whether the root's system is iOS, a phone's or an iPad's (iPadOS): what the two have in
 // common and a watch's has not (launchd's personas).
 bool ios();
+// The system's major version (16 for iOS 16.6.1), from os_version.
+int os_major();
 
 }  // namespace idroid::identity

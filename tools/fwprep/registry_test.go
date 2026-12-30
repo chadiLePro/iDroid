@@ -451,6 +451,17 @@ func TestMotionServicesByDevice(t *testing.T) {
 	if n := count(buildRegistry(tree("iPhone14,7"), false)); n != want {
 		t.Errorf("phone: %d motion services, want %d", n, want)
 	}
+	surroundings := func(model string) (n int) {
+		for _, c := range buildRegistry(tree(model), false).children[0].children {
+			if c.name == "prox" || c.name == "pressure" || c.name == "coprocessor" {
+				n++
+			}
+		}
+		return n
+	}
+	if n, pad := surroundings("iPhone14,7"), surroundings("iPad14,1"); n != 3 || pad != 0 {
+		t.Errorf("proximity, pressure and step services: phone %d, iPad %d", n, pad)
+	}
 	watch := buildRegistry(tree("Watch7,1"), false)
 	if n := count(watch); n != 1 {
 		t.Errorf("watch: %d motion services, want only the accelerometer", n)

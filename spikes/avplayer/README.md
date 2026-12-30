@@ -29,6 +29,15 @@ decode order only if the AVC component advertises the corresponding
 parameter. The guest retains the presentation clock. Components without
 that parameter can still buffer pictures until another sample arrives.
 
+## iOS 16
+
+On the iPhone14,7 20G81 cache the app asks for the H.264 decoder on every boot,
+without a flag. Only `mediaserverd` registers it, beside VideoToolbox's own with a
+higher rating: VideoToolbox goes on to its own when the phone's declines a stream or
+is busy. The kernel log says what became of each (`video decoder:`). Apps are not told
+of hardware VP9 or AV1, since they would then send nothing else. An app that decodes
+with its own library, such as libvpx or dav1d, is unaffected.
+
 ## macOS video playback
 
 On the macOS 26B131 cache the app also accepts `--avc-decoder`,

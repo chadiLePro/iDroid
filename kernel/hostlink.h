@@ -166,8 +166,11 @@ enum Sensor : int {
   kAmbientLight = 6,
   kCompassMotion = 7,
   kLocation = 8,
+  kProximity = 9,  // x: 1 near, 0 far
+  kPressure = 10,  // x: hPa
+  kSteps = 11,     // x: steps in all, y: steps a second (0: standing), z: seconds walked in all
 };
-inline constexpr int kSensors = 8;
+inline constexpr int kSensors = 11;
 
 inline constexpr unsigned kKeyboards = 8;
 inline constexpr unsigned kMice = 8;

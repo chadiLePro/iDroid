@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -20,7 +21,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v43\n"
+const launchdPruneVersion = "p1-2-v43-ios16b\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -710,6 +711,11 @@ func pruneLaunchdCache(root string) error {
 	if jobs, ok := doc["LaunchDaemons"].(map[string]any); origErr == nil && !watch && (!ok || !hasNativeJobs(jobs)) {
 		return fmt.Errorf("launchd.plist.orig has no usable LaunchDaemons after pruning; restore the matching firmware's original and retry")
 	}
+	if v := rootOSMajor(root); v > 0 && v < 17 && !watch {
+		if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
+			removeLabels(lds, ios16DisabledLabels)
+		}
+	}
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this.
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch && !vision {
@@ -762,6 +768,30 @@ var watchDisabledLabels = []string{
 	"com.apple.passd",
 	"com.apple.fitcore",
 	"com.apple.osanalytics.osanalyticshelper",
+}
+
+// Disabled on iOS 16 only, where they crash at every start: identityservicesd asserts on
+// an IDSGroupAgent with no interface name, WirelessRadioManagerd throws for want of the
+// AppleBaseband driver, photoanalysisd traps (brk) at each start.
+var ios16DisabledLabels = []string{
+	"com.apple.photoanalysisd",
+	"com.apple.identityservicesd",
+	"com.apple.WirelessRadioManager",
+}
+
+// removeLabels deletes the jobs whose Label is one of labels.
+func removeLabels(lds map[string]any, labels []string) {
+	drop := map[string]bool{}
+	for _, l := range labels {
+		drop[l] = true
+	}
+	for key, rawJob := range lds {
+		if job, ok := rawJob.(map[string]any); ok {
+			if label, _ := job["Label"].(string); drop[label] {
+				delete(lds, key)
+			}
+		}
+	}
 }
 
 // productName returns SystemVersion.plist's ProductName for root, or "" if unavailable.
@@ -879,6 +909,7 @@ const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
 const cellularJobKey = "/System/Library/LaunchDaemons/dev.idroid.cellular.plist"
+const commCenterJobKey = "/System/Library/LaunchDaemons/dev.idroid.commcenter.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 
 func daemonJob(takeDnssd bool) map[string]any {
@@ -929,8 +960,54 @@ func cellularJob() map[string]any {
 	}
 }
 
-// Bump whenever daemonJob, installerJob, locationJob, cellularJob, or the DNS job definition changes.
-const ownJobsStampVersion = "own-v4"
+// commCenterJob serves CommCenter's two services that iOS 16's Cellular button and page ask
+// (guest/cellular/idroid-commcenter16.m); CommCenter itself has no modem here and does not run.
+func commCenterJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.commcenter",
+		"ProgramArguments": []any{"/usr/libexec/idroid-commcenter"},
+		"UserName":         "root",
+		"KeepAlive":        map[string]any{"SuccessfulExit": false},
+		"RunAtLoad":        true,
+		"ProcessType":      "Interactive",
+		"ThrottleInterval": uint64(1), // as read back from the cache
+		"MachServices": map[string]any{
+			"com.apple.commcenter.xpc":               true,
+			"com.apple.commcenter.coretelephony.xpc": true,
+		},
+	}
+}
+
+// commCenterTries is how many starts idroid-commcenter has not outlived: it removes the file once
+// it has served for a while. Programs wait for the answers of a service that keeps ending, so after
+// two it is left out of one start.
+func commCenterTries(root string) int {
+	b, err := os.ReadFile(filepath.Join(root, commCenterTriesFile))
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return n
+}
+
+const commCenterTriesFile = "private/var/db/idroid-commcenter.tries"
+
+// countCommCenterTry is called once for each start, after its jobs are set.
+func countCommCenterTry(root string) {
+	file := filepath.Join(root, commCenterTriesFile)
+	if _, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-commcenter")); err != nil || rootOSMajor(root) != 16 {
+		return
+	}
+	n := commCenterTries(root)
+	if n >= 2 {
+		os.Remove(file)
+		return
+	}
+	_ = os.WriteFile(file, []byte(strconv.Itoa(n+1)), 0o644)
+}
+
+// Bump whenever daemonJob, installerJob, locationJob, cellularJob, commCenterJob, or the DNS job definition changes.
+const ownJobsStampVersion = "own-v6"
 
 func ownJobsStamp(root string, st os.FileInfo) string {
 	_, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon"))
@@ -938,12 +1015,52 @@ func ownJobsStamp(root string, st os.FileInfo) string {
 	_, dnsErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
 	_, locErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
 	_, cellErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
+	_, centerErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-commcenter"))
 	var ino uint64
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
 		ino = sys.Ino
 	}
-	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t size=%d mtime=%d ino=%d\n",
-		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
+	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t center=%t tries=%t size=%d mtime=%d ino=%d\n",
+		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, centerErr == nil, commCenterTries(root) < 2, st.Size(), st.ModTime().UnixNano(), ino)
+}
+
+// showCellularSettings has iOS 16's Settings show its Cellular row, which it leaves out without the
+// capability "cellular-data", while there is a daemon that answers its page (idroid-commcenter).
+// Nothing else learns of a modem.
+func showCellularSettings(root string) error {
+	if rootOSMajor(root) != 16 {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-commcenter")); err != nil {
+		return nil
+	}
+	file := filepath.Join(root, "System/Library/PrivateFrameworks/PreferencesUI.framework/Settings.plist")
+	raw, err := os.ReadFile(file)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	format, err := plist.Unmarshal(raw, &doc)
+	if err != nil {
+		return err
+	}
+	items, _ := doc["items"].([]any)
+	for _, i := range items {
+		row, _ := i.(map[string]any)
+		if row["id"] != "MOBILE_DATA_SETTINGS_ID" || row["requiredCapabilities"] == nil {
+			continue
+		}
+		delete(row, "requiredCapabilities")
+		out, err := plist.Marshal(doc, format)
+		if err != nil {
+			return err
+		}
+		return writeFileAtomic(file, out)
+	}
+	return nil
 }
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
@@ -952,6 +1069,9 @@ func ownJobsStamp(root string, st os.FileInfo) string {
 func ensureOwnJobs(root string) error {
 	if isWatch(root) || isVision(root) {
 		return nil // No guest daemons built for these platforms.
+	}
+	if err := showCellularSettings(root); err != nil {
+		fmt.Fprintf(os.Stderr, "Settings' Cellular row: %v\n", err)
 	}
 	xpcDir := filepath.Join(root, "System/Library/xpc")
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
@@ -1016,7 +1136,28 @@ func ownJobs(root string, lds map[string]any) bool {
 			lds[daemonJobKey] = want
 			changed = true
 		}
-		for _, legacy := range []string{installerJobKey, dnsJobKey, locationJobKey, cellularJobKey} {
+		legacies := []string{installerJobKey, dnsJobKey, locationJobKey}
+		// iOS 16's status bar takes the SIM cards from a daemon of its own
+		// (guest/cellular/idroid-cellular16.c); the unified one publishes to later iOS's.
+		_, cellErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
+		if m := rootOSMajor(root); cellErr == nil && m > 0 && m < 17 {
+			if job := cellularJob(); !reflect.DeepEqual(lds[cellularJobKey], job) {
+				lds[cellularJobKey] = job
+				changed = true
+			}
+		} else {
+			legacies = append(legacies, cellularJobKey)
+		}
+		_, centerErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-commcenter"))
+		if rootOSMajor(root) == 16 && centerErr == nil && commCenterTries(root) < 2 {
+			if job := commCenterJob(); !reflect.DeepEqual(lds[commCenterJobKey], job) {
+				lds[commCenterJobKey] = job
+				changed = true
+			}
+		} else {
+			legacies = append(legacies, commCenterJobKey)
+		}
+		for _, legacy := range legacies {
 			if lds[legacy] != nil {
 				delete(lds, legacy)
 				changed = true
@@ -1068,6 +1209,11 @@ func ownJobs(root string, lds map[string]any) bool {
 	// start and is started again unless it ended by itself (an iOS without the interface it
 	// uses).
 	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
+	if m := rootOSMajor(root); err == nil && m > 0 && m < 17 {
+		// Built against iOS 27's SDK, it links _LocationEssentials, which iOS 16 lacks:
+		// dyld ends it at each start. Treated as absent there.
+		err = os.ErrNotExist
+	}
 	if err == nil {
 		job := locationJob()
 		changed = changed || !reflect.DeepEqual(lds[locationJobKey], job)
@@ -1123,6 +1269,26 @@ func screenTimeUsageEnabled(root string) bool {
 	var prefs map[string]any
 	_, err = plist.Unmarshal(raw, &prefs)
 	return err == nil && prefs["ScreenTimeEnabled"] != false
+}
+
+// rootOSMajor is the major version of the root's system (SystemVersion.plist), 0 if unknown.
+func rootOSMajor(root string) int {
+	b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"))
+	if err != nil {
+		return 0
+	}
+	var sv struct{ ProductVersion string }
+	if _, err := plist.Unmarshal(b, &sv); err != nil {
+		return 0
+	}
+	n := 0
+	for _, c := range sv.ProductVersion {
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
 }
 
 func jobCmd(args []string) (result error) {
@@ -1363,6 +1529,7 @@ func jobCmd(args []string) (result error) {
 	if err := ensureOwnJobs(*root); err != nil {
 		return err
 	}
+	countCommCenterTry(*root)
 	// Once the cache is whole and made of the firmware's again, where it had to be: the jobs
 	// requested by CarPlay, the watch companion or packages' IOKit services.
 	if len(restored) > 0 {

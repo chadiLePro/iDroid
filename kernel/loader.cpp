@@ -19,11 +19,14 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <iterator>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -408,6 +411,7 @@ void map_cache_file(const char* host_path, bool first) {
     g_cache.size = rd<uint64_t>(hdr + 0xE8);  // sharedRegionSize
     g_cache.dynamic_offset = rd<uint64_t>(hdr + 0x1F0);
     g_cache.dynamic_size = rd<uint64_t>(hdr + 0x1F8);
+    g_cache.mapping_offset = rd<uint32_t>(hdr + 0x10);
     struct stat st;
     fstat(fd, &st);
     // As the guest's stat reports it: dyld compares the two.
@@ -430,7 +434,9 @@ void make_dynamic_region(const char* guest_dir) {
     fatal("dynamic region: %s", strerror(errno));
   vm::mark(addr, len, true);
   auto* p = reinterpret_cast<uint8_t*>(addr);
-  memcpy(p, "dyld_data    v3", 16);
+  // iOS 16's dyld (a header that ends at 0x200) reads v0: the magic and the FileIdTuple
+  // alone, at the same offsets as below. The fields after them are left unread there.
+  memcpy(p, g_cache.mapping_offset <= 0x200 ? "dyld_data    v0" : "dyld_data    v3", 16);
   uint32_t fsid[2] = {static_cast<uint32_t>(g_cache.dev), 0};
   uint32_t objid[2] = {static_cast<uint32_t>(g_cache.ino), static_cast<uint32_t>(g_cache.ino >> 32)};
   memcpy(p + 16, fsid, 8);
@@ -455,19 +461,28 @@ void make_dynamic_region(const char* guest_dir) {
 // another cache: left alone.
 void restore_metal_compositor() {
   struct Word { uint64_t addr; uint32_t patched, original; };
-  static const Word kWords[] = {
+  static const Word kWords27[] = {
       {0x184301BB4, 0x140DBE09, 0xD503237F},  // AccelServer::renderer: b sw_renderer / pacibsp
       {0x1846BA540, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
       {0x1846BA544, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
   };
-  for (const Word& w : kWords) {
+  // iOS 16.6.1 (20G81): fwprep's ios16CodePatches.
+  static const Word kWords16[] = {
+      {0x1885BABA0, 0x1408A602, 0xD503237F},  // EAGLServer::renderer: b sw_renderer / pacibsp
+      {0x18865C6F8, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
+      {0x18865C6FC, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
+  };
+  const bool ios16 = identity::os_major() < 17;
+  const Word* const words = ios16 ? kWords16 : kWords27;
+  const size_t count = ios16 ? std::size(kWords16) : std::size(kWords27);
+  for (const Word& w : std::span(words, count)) {
     auto* p = reinterpret_cast<uint32_t*>(w.addr);
     if (!vm::range_in_guest(w.addr, 4) || (*p != w.patched && *p != w.original)) {
       logf("ikernel: the cache's QuartzCore is not the one known: the window server stays on the CPU");
       return;
     }
   }
-  for (const Word& w : kWords)
+  for (const Word& w : std::span(words, count))
     if (*reinterpret_cast<uint32_t*>(w.addr) != w.original && !vm::write_code(w.addr, &w.original, 4))
       fatal("cache code at %#llx: %s", (unsigned long long)w.addr, strerror(errno));
 }
@@ -1069,6 +1084,49 @@ void patch_cpu_reads(std::vector<TSDSites>& images) {
 }
 
 
+// Makes a function of the cache that asks MobileGestalt return 1, where it is the one known.
+void answer_yes(uint64_t at, const std::array<uint32_t, 3>& was) {
+  if (at < g_cache.base || at + sizeof was > g_cache.base + g_cache.size) return;
+  bool code = false;
+  for (int i = 0; i < g_nexec_maps && !code; ++i)
+    code = at >= g_exec_maps[i].lo && at + sizeof was <= g_exec_maps[i].hi;
+  if (!code || memcmp(reinterpret_cast<const void*>(at), was.data(), sizeof was) != 0) return;
+  std::vector<std::pair<uint64_t, uint32_t>> words = {{at, 0x52800020u}, {at + 4, 0xD65F03C0u}};  // mov w0, #1; ret
+  patch_pages_words(words);
+}
+
+// iOS 16's status bar leaves the SIM card's bars and name out of Control Center on a phone
+// without a modem (-[_UIStatusBarVisualProvider_iOS hasCellularCapability], MobileGestalt's
+// cellular-data). guest/cellular gives it Android's, so the status bar alone is told yes: true
+// from MobileGestalt would start the rest of iOS's telephony too. 16.6.1 (20G81) only: elsewhere
+// other words are there, and stay.
+void show_cellular_in_control_center() {
+  answer_yes(0x189592638, {0xB02B84A0u, 0x911E8000u, 0x14D12ADCu});  // adrp x0; add x0, x0, #0x7a0; b
+  // +[CCUIConnectivityCellularDataViewController isSupported] (ConnectivityModule): the Cellular
+  // Data button, which idroid-commcenter (guest/cellular) answers.
+  answer_yes(0x2116BF2DC, {0x90063300u, 0x913DE000u, 0x150ADD67u});  // adrp x0; add x0, x0, #0xf78; b
+}
+
+// The Wi-Fi button of iOS 16's Control Center only leaves the network until the next day: with
+// Android's Wi-Fi nothing goes off. -[WFControlCenterStateMonitor _performAction:] (WiFiKit) picks
+// what to do from a table of offsets: "Disable Auto Join" gets the one of "Power Off", whose code
+// turns Wi-Fi off for every action but "Power On". 16.6.1 (20G81) only, as above.
+void power_wifi_from_control_center() {
+  constexpr uint64_t kCode = 0x1fb9da824, kTable = 0x1fb9daee0;
+  static constexpr uint32_t kCodeWas[] = {0xF100261Fu, 0x9A9F9210u, 0x90000011u, 0x913B8231u,
+                                          0xB8B07A30u, 0x10000011u, 0x8B100230u, 0xD61F0200u};
+  static constexpr uint32_t kTableWas[] = {0xACu, 0x13Cu, 0xCu, 0xCu, 0x1D0u};
+  if (kCode < g_cache.base || kTable + sizeof kTableWas > g_cache.base + g_cache.size) return;
+  bool code = false;
+  for (int i = 0; i < g_nexec_maps && !code; ++i)
+    code = kCode >= g_exec_maps[i].lo && kTable + sizeof kTableWas <= g_exec_maps[i].hi;
+  if (!code || memcmp(reinterpret_cast<const void*>(kCode), kCodeWas, sizeof kCodeWas) != 0 ||
+      memcmp(reinterpret_cast<const void*>(kTable), kTableWas, sizeof kTableWas) != 0)
+    return;
+  std::vector<std::pair<uint64_t, uint32_t>> words = {{kTable, kTableWas[2]}};
+  patch_pages_words(words);
+}
+
 // The [lo, hi) of the __TEXT of the cache's image `name`, or {0, 0}.
 vm::Range image_text(const char* name) {
   const uint64_t base = g_cache.base;
@@ -1241,6 +1299,10 @@ void map_shared_cache(const char* guest_dir) {
     apply_cache_words(host, "idroid-cpu");
   }
   if (identity::ios()) apply_cache_words(host, "idroid-always");
+  if (identity::phone() && identity::os_major() == 16) {
+    show_cellular_in_control_center();
+    power_wifi_from_control_center();
+  }
   g_cache_cpu_apps = needs_cpu_apps();
   if (g_cache_cpu_apps) apply_cache_words(host, "idroid-cpu-apps");
   if (identity::phone()) set_counter_rate();
@@ -1742,7 +1804,41 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
   return 0;
 }
 
-int map_executable(const char* guest_path, Image* out) { return map_macho(guest_path, 2, out); }
+// iOS 16's bluetoothd (20G81) starts the iPhone's Bluetooth chip before it speaks HCI, whatever
+// transport it is given, and here there is none: it left, launchd started it again, and Settings
+// waited for it forever. Two of its functions answer as they do for a chip on a serial port that
+// needs no preparation: the device tree's transport-encoding (PCIe there; 1 is H4), and
+// BlueTool's scripts for the chip's power and firmware (done). iOS 27's falls back by itself.
+static void free_bluetoothd_of_chip(const Image& exe) {
+  static constexpr uint8_t kUuid[16] = {0x6d, 0x9e, 0x7f, 0xd6, 0xd2, 0x3b, 0x36, 0xd3,
+                                        0xbd, 0x11, 0x45, 0xba, 0xca, 0x96, 0xc6, 0x41};
+  struct Word { uint32_t offset, original, patched; };
+  static constexpr Word kWords[] = {
+      {0x0ef86c, 0xD503237F, 0x52800020},  // transport encoding: mov w0, #1
+      {0x0ef870, 0xA9BF7BFD, 0xD65F03C0},  //   ret
+      {0x2926fc, 0xD503237F, 0xB900781F},  // runBlueTool: str wzr, [x0, #0x78] (the last result)
+      {0x292700, 0xD10483FF, 0x52800000},  //   mov w0, #0
+      {0x292704, 0x6D0C23E9, 0xD65F03C0},  //   ret
+  };
+  if (memcmp(exe.uuid, kUuid, sizeof kUuid)) return;
+  for (const Word& w : kWords)
+    if (*reinterpret_cast<const uint32_t*>(exe.mh + w.offset) != w.original) {
+      logf("ikernel: Bluetooth: bluetoothd is not the one known at %#x", w.offset);
+      return;
+    }
+  for (const Word& w : kWords)
+    if (!vm::write_code(exe.mh + w.offset, &w.patched, 4)) {
+      logf("ikernel: Bluetooth: bluetoothd's code: %s", strerror(errno));
+      return;
+    }
+  logf("ikernel: Bluetooth: bluetoothd runs without the iPhone's chip");
+}
+
+int map_executable(const char* guest_path, Image* out) {
+  const int e = map_macho(guest_path, 2, out);
+  if (!e && identity::phone() && identity::os_major() == 16) free_bluetoothd_of_chip(*out);
+  return e;
+}
 int map_dylinker(const char* guest_path, Image* out) { return map_macho(guest_path, 7, out); }
 
 void start_cache_prefetch() {

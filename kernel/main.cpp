@@ -287,6 +287,13 @@ int main(int argc, char** argv) {
       if (!strncmp(proc::g_guest_env[j], "BT_HCI_TRANSPORT=", sizeof("BT_HCI_TRANSPORT=") - 1))
         bluetooth::socket_path = nullptr;
   }
+  if (bluetooth::socket_path && identity::os_major() < 17) {
+    bluetooth::power_notices = true;
+    bluetooth::note = [](const char* what, unsigned op) {
+      if (op) logf("ikernel: Bluetooth: %s: %04x", what, op);
+      else logf("ikernel: Bluetooth: %s", what);
+    };
+  }
   if (g_carplay) {
     g_carplay = bluetooth::socket_path && wifi_socket && !scratch && identity::phone() &&
                 !strcmp(program, "/sbin/launchd");
@@ -360,7 +367,7 @@ int main(int argc, char** argv) {
   if (home_placement && cpu_topo::info().heterogeneous && cpu_topo::info().p_cpus >= 2)
     home_cores::until = shm::make<std::atomic<uint32_t>>();
   sandbox::init();
-  if (bluetooth::socket_path) bluetooth::audio::init();
+  if (bluetooth::socket_path) bluetooth::audio::init(identity::os_major() < 17);
   trap::init_status_lock();  // serialize file status flag updates across guest processes
   hostlink::init_brightness();  // before fork: guest backlight publishes into shm for the panel
   hostlink::init();

@@ -88,14 +88,14 @@ int create_host_thread(pthread_t* thread, const pthread_attr_t* attr, void* (*fn
 
 namespace vm {
 int map_anon(uint64_t* addr, uint64_t size, uint64_t, uint32_t, int) {
-  static uint32_t queues[8][0x10000 / sizeof(uint32_t)];
+  static uint32_t queues[10][0x10000 / sizeof(uint32_t)];
   static unsigned used;
   static uint32_t frame_info_queue[0x4000 / sizeof(uint32_t)];
   if (size == sizeof frame_info_queue) {
     *addr = reinterpret_cast<uint64_t>(frame_info_queue);
     return 0;
   }
-  if (size != sizeof queues[0] || used == 8) return 1;
+  if (size != sizeof queues[0] || used == 10) return 1;
   *addr = reinterpret_cast<uint64_t>(queues[used++]);
   return 0;
 }
@@ -133,6 +133,8 @@ bool phone() { return !g_test_mac && !tv(); }
 bool ios() { return !g_test_mac && !tv(); }
 bool model_overridden() { return g_test_model_overridden; }
 const Identity& get() { return g_test_identity; }
+int g_test_os_major = 27;
+int os_major() { return g_test_os_major; }
 }  // namespace identity
 
 namespace proc {
@@ -358,6 +360,7 @@ bool g_enabled = false;
 int g_interest_calls = 0;
 bool enabled() { return g_enabled; }
 bool current(Report*, int64_t*) { return false; }
+bool details(Details*) { return false; }
 uint64_t add_interest(uint32_t, const uint64_t[8], uint64_t) {
   ++g_interest_calls;
   return 0xBEEF;
@@ -375,6 +378,7 @@ static uint8_t g_fake_desktop_bgra[64 * 64 * 4];
 static uint8_t g_fake_desktop_xr10[64 * 64 * 5];
 
 namespace iosurface {
+bool layout(Props&) { return false; }
 uint64_t event_name(uint32_t id) { return id == 18 ? 8 : 0; }
 static int desktop_refs = 0;
 static bool fail_next_desktop_hold = false;
@@ -482,6 +486,7 @@ void copy(const iosurface::Props&, const uint8_t*, Rect, const iosurface::Props&
 }  // namespace scaler
 
 namespace ipc {
+bool peek(uint32_t, uint32_t*, uint32_t*, uint64_t) { return false; }
 uint64_t io_interest_create(uint32_t, uint64_t) { abort(); }
 uint64_t io_matching_create(uint32_t, uint32_t) { abort(); }
 bool io_interest_alive(uint64_t) { abort(); }
@@ -511,7 +516,11 @@ uint32_t io_object_port(uint64_t node) {
   g_last_io_object = node;
   return 0x4000 + node;
 }
-uint64_t kernel_send(uint32_t, uint32_t, const uint8_t*, uint32_t, uint64_t) { return 0; }
+std::string g_kernel_sent;
+uint64_t kernel_send(uint32_t, uint32_t, const uint8_t* msg, uint32_t size, uint64_t) {
+  g_kernel_sent.assign(reinterpret_cast<const char*>(msg), size);
+  return 0;
+}
 }  // namespace ipc
 
 }  // namespace idroid
@@ -2983,6 +2992,30 @@ static void test_keystore() {
   expect("AppleKeyStore extended device state", call(35, 4096, &p35), 0);
   expect("AppleKeyStore extended device state is sls=3", inbandFrom(p35) == sls, 1);
   expect("AppleKeyStore selectors 17 and 35 reply alike", inbandFrom(p17) == inbandFrom(p35), 1);
+  // iOS 16's aks_change_secret_se: a new passcode is refused, turning one off is not.
+  auto change = [&](uint64_t size) {
+    std::string req;
+    put32(req, 15);
+    put32(req, 11);
+    for (uint64_t v : {uint64_t{0}, uint64_t{0xff}, uint64_t{0}, uint64_t{0}, uint64_t{0}, uint64_t{0x1000}, size,
+                       uint64_t{0}, uint64_t{0}, uint64_t{0}, uint64_t{0}})
+      put64(req, v);
+    put32(req, 0);
+    put64(req, 0);
+    put64(req, 0);
+    put32(req, 0);
+    put32(req, 1);
+    put64(req, 0);
+    put64(req, 0);
+    return ask(2865, static_cast<uint32_t>(conn), req, nullptr, mig::Kobj::kIoConnect);
+  };
+  const int os_before = identity::g_test_os_major;
+  identity::g_test_os_major = 16;
+  expect("AppleKeyStore 16 refuses a passcode", static_cast<uint32_t>(change(6)) == 0xe00002e2u, 1);
+  expect("AppleKeyStore 16 takes none", change(0), 0);
+  identity::g_test_os_major = 27;
+  expect("AppleKeyStore 27 as before", change(6), 0);
+  identity::g_test_os_major = os_before;
 }
 
 static void test_surface_copyout() {
@@ -3306,7 +3339,7 @@ int main() {
       {"id", Val(1)},
       {"planes", Val(3)},
       {"props", Val::dictOf({})},
-      {"children", Val::arrOf({service, mouse, pad, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource, platform, dtRoot, surfaceRoot, keystore, resources, scaler, hid_node("compassmotion", 20, 0xFF0C, 0x04), hid_node("compassmotionaccessory", 21, 0xFF0C, 0x08), physicalDisk, hid_node("buttons", 22, 0x0C, 1), apfs})},
+      {"children", Val::arrOf({service, mouse, pad, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource, platform, dtRoot, surfaceRoot, keystore, resources, scaler, hid_node("compassmotion", 20, 0xFF0C, 0x04), hid_node("compassmotionaccessory", 21, 0xFF0C, 0x08), hid_node("prox", 9040, 0xFF00, 0x08), hid_node("pressure", 9041, 0x20, 0x31), hid_node("coprocessor", 9042, 0xFF0C, 1), physicalDisk, hid_node("buttons", 22, 0x0C, 1), apfs})},
   });
   std::string registry = std::string("\xd3\x00\x00\x00", 4);
   encode(rootVal, true, registry);
@@ -4635,6 +4668,27 @@ int main() {
     expect("frame info: the frame it is followed at", shows(59, 1, 12000000, 12000000), 1);
     expect("frame info: and from then on", shows(60, 7, 12000000, 12000000), 7);
 
+    // iOS 16's framework asks with one scalar out and takes each report as an async completion.
+    identity::g_test_os_major = 16;
+    expect("frame info 16: the first value", fbMethod(74, {0}, 1, 0x40, &name, &told), 0);
+    expect("frame info 16: two values", told.size() == 1 && told[0] == 2 && name == "Presentation_time" ? 1 : 0, 1);
+    expect("frame info 16: off", fbMethod(72, {0, 0, 3, 0}, 0, 0), 0);
+    expect("frame info 16: on", fbMethod(72, {0x1000, 0x2000, 3, 0}, 0, 0), 0);
+    ipc::g_kernel_sent.clear();
+    gpu::shown_swaps.push_back({90, start_ns + frame * 16666667ull, 12000000});
+    carry(nullptr);
+    expect("frame info 16: nothing in the queue", report() ? 1 : 0, 0);
+    {
+      const std::string& m = ipc::g_kernel_sent;
+      auto u64_at = [&](size_t at) { uint64_t v = 0; if (at + 8 <= m.size()) memcpy(&v, m.data() + at, 8); return v; };
+      auto u32_at = [&](size_t at) { uint32_t v = 0; if (at + 4 <= m.size()) memcpy(&v, m.data() + at, 4); return v; };
+      expect("frame info 16: a message of its size", m.size() == 124 && u32_at(4) == 124 ? 1 : 0, 1);
+      expect("frame info 16: an async completion of three words", u32_at(20) == 53 && u32_at(24) == 28 && u32_at(28) == 150 ? 1 : 0, 1);
+      expect("frame info 16: to its callback", u64_at(40) == 0x1000 && u64_at(48) == 0x2000 ? 1 : 0, 1);
+      expect("frame info 16: the mask, the swap, its time", u64_at(100) == 1 && u64_at(108) == 90 && u64_at(116) ? 1 : 0, 1);
+    }
+    identity::g_test_os_major = 27;
+
     // A time the lead would put after now is told as now (QuartzCore takes none yet to come),
     // and no time goes back.
     commpage::follows_clock = false;
@@ -5205,6 +5259,140 @@ int main() {
            !sendSerialized(xml("<string>4.0</string>")) && !iosurface::g_last_surface_props.planes[0].ext_left, 1);
   }
 
+// iOS 16's backboardd turns proximity on with a detection mode, and locationd reads the
+// barometer in hPa.
+auto test_proximity_and_pressure = []() {
+  auto find_hid = [](const char* name) -> uint64_t {
+    std::string match;
+    std::string xml = std::string("<dict><key>IONameMatch</key><string>") + name + "</string></dict>";
+    putCStr(match, xml.c_str());
+    return ask_port(2873, mig::Kobj::kIoMain, 0, match);
+  };
+  const uint64_t prox = find_hid("prox"), pressure = find_hid("pressure");
+  expect("proximity and pressure found", prox != ~0ull && pressure != ~0ull, 1);
+  if (prox == ~0ull || pressure == ~0ull) return;
+  void* buf = mmap(reinterpret_cast<void*>(0x313000000ull), 4096, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (buf == MAP_FAILED) { expect("proximity property page", 0, 1); return; }
+  auto set = [&](uint64_t node, const char* xml) {
+    strcpy(static_cast<char*>(buf), xml);
+    const uint64_t addr = reinterpret_cast<uint64_t>(buf);
+    uint8_t body[20] = {};
+    const uint32_t count = 1, size = static_cast<uint32_t>(strlen(xml) + 1);
+    memcpy(body, &count, 4);
+    memcpy(body + 4, &addr, 8);
+    body[4 + 11] = 1;
+    memcpy(body + 4 + 12, &size, 4);
+    mig::Request rq{};
+    rq.id = 2828;
+    rq.kobj_data = node;
+    rq.bits = 0x80000000u;
+    rq.size = 24 + 4 + 16;
+    rq.body = body;
+    mig::ReplySpec out;
+    iokit::serve(mig::Kobj::kIoObject, rq, out);
+  };
+  auto rate = [](hostlink::Sensor s) {
+    uint32_t us = 0;
+    hostlink::sensor_interval_of(s, &us);
+    return us;
+  };
+  auto send = [](int sensor, float x) {
+    hostlink::Input in{};
+    in.kind = hostlink::Input::kSensor;
+    in.a = sensor;
+    in.x = x;
+    in.time_ns = 1;
+    hostlink::deliver_input(in);
+  };
+  uint64_t cp = 0, cb = 0;
+  uint32_t* qp = open_hid_queue(prox, cp);
+  uint32_t* qb = open_hid_queue(pressure, cb);
+  if (!qp || !qb) { expect("proximity and pressure queues", 0, 1); return; }
+  hid_request(2818, mig::Kobj::kIoConnect, cp);
+  hid_request(2818, mig::Kobj::kIoConnect, cb);
+  uint32_t op = qp[2], ob = qb[2];
+  // The next event's type and its word at `at`; -1: none.
+  auto next = [](uint32_t* q, uint32_t& off, uint32_t type, int at) -> int64_t {
+    if (q[2] <= off) return -1;
+    const uint8_t* entry = reinterpret_cast<const uint8_t*>(q + 3) + off;
+    uint32_t size, got, value;
+    memcpy(&size, entry, 4);
+    off += 4 + size;
+    memcpy(&got, entry + 4 + 28 + 4, 4);
+    memcpy(&value, entry + 4 + 28 + at, 4);
+    return size == 28 + 24 && got == type ? value : -2;
+  };
+  send(hostlink::kProximity, 1);
+  expect("proximity before iOS wants it", next(qp, op, 14, 16), -1);
+  set(prox, "<dict><key>ReportInterval</key><integer>8333</integer></dict>");
+  expect("a report interval leaves proximity off", rate(hostlink::kProximity), 0);
+  set(prox, "<dict><key>HostStateNotification</key><dict><key>ScreenOn</key><true/>"
+            "<key>ProxDetectionMode</key><integer>2</integer></dict></dict>");
+  expect("proximity on", rate(hostlink::kProximity) != 0, 1);
+  expect("proximity says what is there", next(qp, op, 14, 16), 0);
+  send(hostlink::kProximity, 1);
+  expect("something near", next(qp, op, 14, 16), 0x40);
+  set(prox, "<dict><key>DetectionMode</key><integer>3</integer></dict>");
+  expect("near is told again", next(qp, op, 14, 16), 0x40);
+  set(prox, "<dict><key>ScreenUnlocked</key><true/></dict>");
+  expect("another property changes nothing", next(qp, op, 14, 16) == -1 && rate(hostlink::kProximity), 1);
+  set(prox, "<dict><key>DetectionMode</key><integer>0</integer></dict>");
+  expect("off is nothing near", next(qp, op, 14, 16), 0);
+  expect("proximity off", rate(hostlink::kProximity), 0);
+  send(hostlink::kProximity, 1);
+  expect("a late sample is dropped", next(qp, op, 14, 16), -1);
+
+  set(pressure, "<dict><key>ReportInterval</key><integer>1000000</integer></dict>");
+  expect("pressure on", rate(hostlink::kPressure), 1000000);
+  send(hostlink::kPressure, 1013.25f);
+  expect("pressure in hPa", next(qb, ob, 31, 16), static_cast<int64_t>(1013.25 * 65536));
+  send(hostlink::kPressure, std::numeric_limits<float>::quiet_NaN());
+  expect("no pressure", next(qb, ob, 31, 16), -1);
+  munmap(buf, 4096);
+
+  const uint64_t coprocessor = find_hid("coprocessor");
+  uint64_t cs = 0;
+  uint32_t* qs = coprocessor == ~0ull ? nullptr : open_hid_queue(coprocessor, cs);
+  if (!qs) { expect("steps queue", 0, 1); return; }
+  hid_request(2818, mig::Kobj::kIoConnect, cs);
+  uint32_t os = qs[2];
+  hostlink::Input in{};
+  in.kind = hostlink::Input::kSensor;
+  in.a = hostlink::kSteps;
+  in.x = 1234;
+  in.y = 1.8f;
+  in.z = 600;
+  in.time_ns = 1;
+  hostlink::deliver_input(in);
+  const uint8_t* e = reinterpret_cast<const uint8_t*>(qs + 3) + os;
+  auto word = [&](int at) { uint32_t v; memcpy(&v, e + at, 4); return static_cast<int64_t>(v); };
+  auto real = [&](int at) { float v; memcpy(&v, e + at, 4); return v; };
+  const int data = 4 + 28 + 28;  // the queue entry's size, the event's header, a vendor event's fields
+  expect("a step event", qs[2] > os && word(0) == 28 + 28 + 119, 1);
+  expect("vendor defined", word(4 + 28 + 4), 1);
+  expect("the coprocessor's page and usage", word(4 + 28 + 16), 0x0001FF0C);
+  expect("step message's length", word(data - 4), 119);
+  expect("step message's type", e[data], 3);
+  expect("a walk's step", e[data + 1], 72);
+  expect("steps", word(data + 4), 1234);
+  expect("no floors", word(data + 8) | word(data + 12), 0);
+  expect("pace", fabsf(real(data + 0x1C) - 1 / (1.8f * 0.72f)) < 0.001f, 1);
+  expect("seconds walked", real(data + 0x20) == 600, 1);
+  expect("cadence", real(data + 0x28) == 1.8f, 1);
+  os = qs[2];
+  in.y = 0;
+  hostlink::deliver_input(in);
+  e = reinterpret_cast<const uint8_t*>(qs + 3) + os;
+  expect("standing", qs[2] > os && real(data + 0x1C) == 0 && real(data + 0x28) == 0 && word(data + 0x2C) == 0, 1);
+  os = qs[2];
+  in.x = std::numeric_limits<float>::quiet_NaN();
+  hostlink::deliver_input(in);
+  in.x = -1;
+  hostlink::deliver_input(in);
+  expect("no count", qs[2], os);
+};
+
 auto test_compass_motion = []() {
   auto find_hid = [](const char* name) -> uint64_t {
     std::string match;
@@ -5433,6 +5621,7 @@ auto test_compass_motion = []() {
   munmap(rate_buf, 4096);
 };
   test_compass_motion();
+  test_proximity_and_pressure();
 
   test_scaler_host_fallbacks();
   test_package_exchange_eof();

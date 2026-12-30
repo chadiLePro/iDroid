@@ -125,6 +125,7 @@ EXPECTED_HOST_ORDER = [
     "semopentest",
     "freadlinktest",
     "displayrefreshtest",
+    "vsyncclocktest",
     "displaygatetest",
     "displayeventstest",
     "displaygeometrytest",
