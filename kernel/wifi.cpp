@@ -214,6 +214,8 @@ struct Shared {
   bool power_sent_off = false;  // the app was told to turn Wi-Fi off, and has not reported it off yet
   Join join{};                  // what the app is to join, until it is told
   uint32_t join_seq = 0;        // its command
+  char dial[dial::kNumber] = {};  // the number for Android's dialer, until it is sent
+  uint32_t dial_seq = 0;          // its command
   uint8_t joining_len = 0;      // the network the guest waits for, 0: none
   uint8_t joining[32]{};
   uint64_t joining_ms = 0;      // since when
@@ -1561,6 +1563,29 @@ bool ask_cellular(uint32_t arg) {
     enqueue_command_locked(kCmdCellular, arg);
   }
   shm::futex_wake_all(&g_shared->cmd_wake_gen);
+  return true;
+}
+
+bool ask_dial(const char* number, size_t n) {
+  if (!g_shared || n >= dial::kNumber) return false;
+  {
+    shm::Hold hold(g_shared->lock);
+    if (!g_shared->client_connected) return false;
+    memset(g_shared->dial, 0, sizeof g_shared->dial);
+    memcpy(g_shared->dial, number, n);
+    g_shared->dial_seq = enqueue_command_locked(kCmdDial);
+  }
+  shm::futex_wake_all(&g_shared->cmd_wake_gen);
+  return true;
+}
+
+bool take_dial(uint32_t seq, char (&out)[dial::kNumber]) {
+  if (!g_shared) return false;
+  shm::Hold hold(g_shared->lock);
+  if (!seq || g_shared->dial_seq != seq) return false;
+  memcpy(out, g_shared->dial, sizeof out);
+  wipe(g_shared->dial, sizeof g_shared->dial);
+  g_shared->dial_seq = 0;
   return true;
 }
 

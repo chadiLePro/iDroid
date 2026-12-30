@@ -30,6 +30,7 @@ STUBS.update({
         static void stop() { display = null; }
     """,
     "dev.idroid.panel.CellularLink": "static void command(android.content.Context c, int order) {}",
+    "dev.idroid.panel.HostDialer": "static void open(byte[] number) {}",
     "android.os.Build": "public static class VERSION { public static final int SDK_INT = 36; }",
     "android.os.SystemClock": """
         public static volatile long elapsed = 1_000L;

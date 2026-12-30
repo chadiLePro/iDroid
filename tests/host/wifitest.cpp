@@ -1677,6 +1677,28 @@ void test_cellular_settings() {
 }
 
 // The user picks another network in the guest's Settings.
+void test_dial() {
+  const auto valid = [](const char* s, dial::From f) { return dial::valid(s, strlen(s), f); };
+  check(dial::from("/Applications/MobilePhone.app/MobilePhone") == dial::From::kUser &&
+            dial::from("/private/var/containers/Bundle/Application/A/Contacts.app/Contacts") == dial::From::kUser &&
+            dial::from("/Applications/InCallService.app/InCallService") == dial::From::kLink &&
+            dial::from("/Applications/MobileSafari.app/MobileSafari") == dial::From::kNone, "who may dial");
+  check(valid("+3221234567", dial::From::kUser) && valid("112", dial::From::kLink), "numbers");
+  check(valid("*#06#", dial::From::kUser) && !valid("*21#", dial::From::kLink), "a code only from the user");
+  check(!valid("", dial::From::kUser) && !valid("tel:1", dial::From::kUser) && !valid("+", dial::From::kUser) &&
+            !valid("1", dial::From::kNone) && !dial::valid("1111", dial::kNumber, dial::From::kUser), "no number");
+  char out[dial::kNumber];
+  wifi::set_client_connected(false);
+  check(!wifi::ask_dial("112", 3), "no app to dial with");
+  wifi::set_client_connected(true);
+  check(wifi::ask_dial("112", 3), "asked");
+  const uint32_t first = wifi::latest_command_seq();
+  check(wifi::ask_dial("+3221234567", 11), "asked again");
+  const uint32_t second = wifi::latest_command_seq();
+  check(!wifi::take_dial(first, out) && wifi::take_dial(second, out) && !strcmp(out, "+3221234567"), "the last one wins");
+  check(!wifi::take_dial(second, out), "and is forgotten once sent");
+}
+
 void test_join() {
   const auto associate = [](const char* ssid, uint16_t auth, const char* key) {
     uint8_t p[0x250] = {1};
@@ -1734,6 +1756,7 @@ int main(int argc, char** argv) {
   if (argc > 1 && !strcmp(argv[1], "power")) {
     test_power_command();
     test_cellular_settings();
+    test_dial();
     test_join();
     return g_failures != 0;
   }
@@ -1748,6 +1771,7 @@ int main(int argc, char** argv) {
   test_kev_socket_cloexec_and_fork();
   test_power_command();
   test_cellular_settings();
+  test_dial();
   test_join();
 
   if (g_failures) {

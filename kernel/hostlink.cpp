@@ -1092,6 +1092,18 @@ void run_wifi_client_session(int fd, int wake, uint32_t* cmd_cursor) {
         if (!sent) return false;
         continue;
       }
+      if (cmd.op == wifi::kCmdDial) {
+        struct {
+          wifi::Command cmd;
+          char number[dial::kNumber];
+        } both{cmd, {}};
+        static_assert(sizeof both == sizeof cmd + dial::kNumber);
+        if (!wifi::take_dial(cmd.seq, both.number)) continue;  // another was dialed since
+        const bool sent = write_all(fd, &both, sizeof both);
+        wifi::wipe(&both, sizeof both);
+        if (!sent) return false;
+        continue;
+      }
       if (!write_all(fd, &cmd, sizeof cmd)) return false;
     }
     return true;

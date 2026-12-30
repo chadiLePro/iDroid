@@ -277,6 +277,11 @@ if [ -f build/guest-cellular16/idroid-cellular ]; then
   else
     echo "build-apk.sh: no build/guest-parallax16: iOS 16's wallpaper will not follow the phone's tilt"
   fi
+  if [ -f build/guest-dialer16/idroid-dialer16.dylib ]; then
+    cp build/guest-dialer16/idroid-dialer16.dylib "$O/assets/daemons-ios16/"
+  else
+    echo "build-apk.sh: no build/guest-dialer16: calls in iOS 16 will not open Android's dialer"
+  fi
   (cd "$O" && zip -q -r base.apk assets/daemons-ios16)
 else
   echo "build-apk.sh: no build/guest-cellular16/idroid-cellular: iOS 16 will show no mobile signal"

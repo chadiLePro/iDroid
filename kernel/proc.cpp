@@ -3,6 +3,7 @@
 #include "proc.h"
 
 #include "battery.h"
+#include "dial.h"
 #include "passcode.h"
 #include "bluetooth.h"
 #include "bluetooth_audio.h"
@@ -351,6 +352,8 @@ struct Table {
   std::atomic<int64_t> sb_last_exec_ns;    // steady_clock ns of last SpringBoard exec
   std::atomic<int64_t> parallax_start_ns;  // when SpringBoard last started, and how many times in a
   std::atomic<uint32_t> parallax_quick;    // row that was soon after the time before (parallax_ok)
+  std::atomic<int64_t> dialer_start_ns[2]; // the same for the programs idroid-dialer16.dylib is loaded
+  std::atomic<uint32_t> dialer_quick[2];   // into: the Phone app and Contacts, and InCallService
   bool sb_culprit_exact;                   // true if sb_culprit came directly from a crash backtrace
   char sb_culprit[256];                    // culprit tweak .dylib name(s) recorded before safe mode
   // The daemons tweaks ask to be loaded into (load_tweak_daemons), each with the times it
@@ -692,28 +695,40 @@ void exec_affinity(const char* path) {
   if (active && !sched_setaffinity(0, sizeof original, &original)) active = nullptr;
 }
 
-// The strings added to a program's environment, into `out` (room for 23): the --system-env
-// ones, the --guest-env ones unless --only names other programs (some daemons do not survive
-// a changed environment), and the panel's, which every program gets. Returns how many.
-// Whether SpringBoard gets the wallpaper's parallax. Two starts in a row within a minute of the one
-// before are taken for crashes, and it goes without for the rest of this boot: iOS has to start.
+// Whether a program gets the library made for it. Two starts in a row soon after the one before
+// are taken for crashes, and it goes without for the rest of this boot: iOS has to start.
 // One start asks more than once, within a second.
-bool parallax_ok() {
-  if (!g) return true;
+bool starts_well(std::atomic<int64_t>& start, std::atomic<uint32_t>& quick_starts, int64_t window_ns,
+                 const char* what) {
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           std::chrono::steady_clock::now().time_since_epoch()).count();
-  const int64_t last = g->parallax_start_ns.load(std::memory_order_acquire);
-  uint32_t quick = g->parallax_quick.load(std::memory_order_acquire);
+  const int64_t last = start.load(std::memory_order_acquire);
+  uint32_t quick = quick_starts.load(std::memory_order_acquire);
   if (last && now - last < 1000000000) return quick < 2;
   if (quick < 2) {
-    quick = last && now - last < 60000000000 ? quick + 1 : 0;
-    g->parallax_quick.store(quick, std::memory_order_release);
-    if (quick == 2) logf("ikernel: SpringBoard keeps starting: going without wallpaper parallax");
+    quick = last && now - last < window_ns ? quick + 1 : 0;
+    quick_starts.store(quick, std::memory_order_release);
+    if (quick == 2) logf("ikernel: %s", what);
   }
-  g->parallax_start_ns.store(now, std::memory_order_release);
+  start.store(now, std::memory_order_release);
   return quick < 2;
 }
 
+bool parallax_ok() {
+  return !g || starts_well(g->parallax_start_ns, g->parallax_quick, 60000000000,
+                           "SpringBoard keeps starting: going without wallpaper parallax");
+}
+
+// The same for calls: a Phone app without them is better than one that does not open.
+bool dialer_ok(dial::From from) {
+  const int i = from == dial::From::kLink;
+  return !g || starts_well(g->dialer_start_ns[i], g->dialer_quick[i], 8000000000,
+                           "a program that places calls keeps starting: going without them");
+}
+
+// The strings added to a program's environment, into `out` (room for 23): the --system-env
+// ones, the --guest-env ones unless --only names other programs (some daemons do not survive
+// a changed environment), and the panel's, which every program gets. Returns how many.
 int guest_env(const char* gpath, const char** out) {
   int n = 0;
   const bool traced = only_matches(gpath);
@@ -766,6 +781,16 @@ int guest_env(const char* gpath, const char** out) {
     if (path::resolve("/usr/libexec/idroid-parallax16.dylib", true, host) == 0 && access(host, R_OK) == 0 &&
         parallax_ok())
       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-parallax16.dylib";
+  }
+  // Its calls go to Android's dialer (guest/dialer/Dialer16.c).
+  if (const dial::From from = dial::from(gpath);
+      from != dial::From::kNone && identity::phone() && identity::os_major() == 16) {
+    for (int i = 0; i < n; ++i)
+      if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
+    char host[path::kMax];
+    if (path::resolve("/usr/libexec/idroid-dialer16.dylib", true, host) == 0 && access(host, R_OK) == 0 &&
+        dialer_ok(from))
+      out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-dialer16.dylib";
   }
   // The status bar, Camera and AirDrop adapters below are written to iOS 27's classes: an
   // older system keeps its own behavior.

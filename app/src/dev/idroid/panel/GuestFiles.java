@@ -101,7 +101,7 @@ final class GuestFiles {
             deleteRetiredDaemons(root, "idroid-battery16.dylib");
         }
         else deleteRetiredDaemons(root, "idroid-cellular", "idroid-commcenter", "idroid-parallax16.dylib",
-                "idroid-battery16.dylib");
+                "idroid-battery16.dylib", "idroid-dialer16.dylib");
         if (device == Device.PHONE) {
             // SpringBoard keeps previously published status bar overrides over a restart;
             // idroid-daemon republishes fresh data when cellular is enabled, and clearing

@@ -11,6 +11,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "dial.h"
+
 #include "trap.h"
 
 namespace idroid::wifi {
@@ -93,6 +95,7 @@ enum CommandOp : uint32_t {
   kCmdPower = 4,  // arg: whether the guest wants Android's Wi-Fi on
   kCmdJoin = 5,   // a Join follows the command
   kCmdCellular = 6,  // arg: cellular::Set << 8 | value, for Android's mobile data
+  kCmdDial = 7,  // a number follows the command, dial::kNumber bytes, for Android's dialer
 };
 
 // The network the guest's user picked. Never logged; ikernel forgets it once it is sent.
@@ -113,6 +116,12 @@ inline void wipe(void* p, size_t n) {
 
 // Sends kCmdCellular. False while the app is not connected.
 bool ask_cellular(uint32_t arg);
+
+// Sends kCmdDial with a number that is dial::valid. False while the app is not connected.
+bool ask_dial(const char* number, size_t n);
+
+// The number of command `seq`, once: false when a later one replaced it.
+bool take_dial(uint32_t seq, char (&out)[dial::kNumber]);
 
 // The Join of command `seq`, once: false when a later one replaced it.
 bool take_join(uint32_t seq, Join* out);

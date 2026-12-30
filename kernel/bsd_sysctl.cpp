@@ -20,6 +20,8 @@
 #include "bluetooth.h"
 #include "battery.h"
 #include "cellular.h"
+#include "dial.h"
+#include "wifi.h"
 #include "commpage.h"
 #include "cpu_topo.h"
 #include "darwin.h"
@@ -433,6 +435,7 @@ constexpr int kIfCountOid[] = {4, 18, 0, 1, 1};  // Darwin net/if_mib.h
 constexpr int kLocationDemandOid = 0x1ff7;  // net.idroid.location.demand (bypassing g_dyn)
 constexpr int kCellularSettingsOid = 0x1fe0;  // net.idroid.cellular.settings, the same way
 constexpr int kCellularUsageOid = 0x1fe1;     // net.idroid.cellular.usage, the same way
+constexpr int kDialOid = 0x1fe3;          // net.idroid.dial, the same way
 constexpr int kBatteryOid = 0x1fe2;       // net.idroid.battery, the same way
 constexpr int kCellularOid = 0x1ff8;      // net.idroid.cellular (bypassing g_dyn)
 constexpr int kLocationWaitOid = 0x1ff9;  // net.idroid.location.wait (futex wait, bypassing g_dyn)
@@ -440,6 +443,7 @@ constexpr int kLocationOid = 0x1ffd;      // net.idroid.location (bypassing g_dy
 constexpr int kResolve4Oid = 0x1fff;  // net.idroid.resolve4 (bypassing g_dyn)
 constexpr int kProcCpuType = 0x1ffe;  // sysctl.proc_cputype, optionally followed by a guest PID
 constexpr char kBatteryName[] = "net.idroid.battery";
+constexpr char kDialName[] = "net.idroid.dial";
 constexpr char kCellularName[] = "net.idroid.cellular";
 constexpr char kCellularUsageName[] = "net.idroid.cellular.usage";
 constexpr char kCellularSettingsName[] = "net.idroid.cellular.settings";
@@ -579,6 +583,21 @@ Sys cellular_settings(const uint64_t* a) {
     }
   }
   return copy_out(a[2], &now, sizeof now) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
+// net.idroid.dial: takes the number that idroid-dialer16.dylib (guest/dialer) has for Android's
+// dialer, from the programs it is loaded into only (kernel/dial.h).
+Sys dial_number(const uint64_t* a) {
+  if (!identity::phone() || identity::os_major() != 16) return Sys::fail(d::ENOENT_);
+  char exe[path::kMax], number[dial::kNumber];
+  const dial::From from = proc::path_of(proc::self_pid(), exe, sizeof exe) ? dial::from(exe) : dial::From::kNone;
+  if (from == dial::From::kNone) return Sys::fail(d::EPERM_);
+  if (!a[4] || !a[5] || a[5] >= sizeof number) return Sys::fail(d::EINVAL_);
+  if (!copy_in(number, a[4], a[5])) return Sys::fail(d::EFAULT_);
+  const bool valid = dial::valid(number, a[5], from), sent = valid && wifi::ask_dial(number, a[5]);
+  wifi::wipe(number, sizeof number);
+  logf("ikernel: a number for Android's dialer: %s", sent ? "sent" : valid ? "no app" : "refused");
+  return sent ? Sys::ok() : Sys::fail(valid ? d::EAGAIN_ : d::EINVAL_);
 }
 
 // net.idroid.cellular.usage: cellular::Usage, for the same reader. ENOENT before the app has sent it.
@@ -1055,6 +1074,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
     return read_proc_cputype(n == 2 ? name[1] : proc::self_pid(), a[2], a[3], a[4]);
   if (n == 1 && name[0] == kMotionOid) return motion_value(a);
   if (n == 1 && name[0] == kCellularOid) return cellular_value(a);
+  if (n == 1 && name[0] == kDialOid) return dial_number(a);
   if (n == 1 && name[0] == kBatteryOid) return battery_value(a);
   if (n == 1 && name[0] == kCellularUsageOid) return cellular_usage(a);
   if (n == 1 && name[0] == kCellularSettingsOid) return cellular_settings(a);
@@ -1114,6 +1134,7 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
     return read_proc_cputype(proc::self_pid(), a[2], a[3], a[4]);
   if (a[1] == sizeof(kMotionName) - 1 && !memcmp(nm, kMotionName, a[1])) return motion_value(a);
   if (a[1] == sizeof(kCellularName) - 1 && !memcmp(nm, kCellularName, a[1])) return cellular_value(a);
+  if (a[1] == sizeof(kDialName) - 1 && !memcmp(nm, kDialName, a[1])) return dial_number(a);
   if (a[1] == sizeof(kBatteryName) - 1 && !memcmp(nm, kBatteryName, a[1])) return battery_value(a);
   if (a[1] == sizeof(kCellularUsageName) - 1 && !memcmp(nm, kCellularUsageName, a[1])) return cellular_usage(a);
   if (a[1] == sizeof(kCellularSettingsName) - 1 && !memcmp(nm, kCellularSettingsName, a[1])) return cellular_settings(a);

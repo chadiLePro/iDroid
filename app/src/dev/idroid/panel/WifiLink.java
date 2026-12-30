@@ -62,6 +62,8 @@ final class WifiLink {
     private static final int CMD_POWER = 4;
     private static final int CMD_JOIN = 5;
     private static final int CMD_CELLULAR = 6;
+    private static final int CMD_DIAL = 7;
+    private static final int DIAL_BYTES = 64;  // kernel/dial.h's kNumber
     private static final int JOIN_BYTES = 100;  // u8 security, SSID length, key length, 0; SSID[32]; key[64]
     private boolean joinFailed;  // for the next report; guarded by lock
 
@@ -1000,6 +1002,12 @@ final class WifiLink {
                     readFully(in, cmd);
                     synchronized (lock) {
                         if (!started || socket != s) return;
+                    }
+                    if (ByteBuffer.wrap(cmd).order(ByteOrder.LITTLE_ENDIAN).getInt(8) == CMD_DIAL) {
+                        byte[] number = new byte[DIAL_BYTES];
+                        readFully(in, number);
+                        HostDialer.open(number);
+                        continue;
                     }
                     byte[] join = null;
                     if (ByteBuffer.wrap(cmd).order(ByteOrder.LITTLE_ENDIAN).getInt(8) == CMD_JOIN) {
