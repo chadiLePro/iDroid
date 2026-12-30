@@ -154,6 +154,10 @@ int app_bundle_denies_rename(const char* from, const char* to, uint32_t euid, ui
 // On macOS, tracking a document assigns it an ID unless a safe save supplies
 // the existing one. UF_TRACKED and ATTR_CMN_DOCUMENT_ID: Darwin sys/stat.h, sys/attr.h.
 inline constexpr uint32_t UF_TRACKED_ = 0x40;
+// An iOS guest whose files keep document IDs as a Mac's do (set once, before the first fork).
+// iOS 16's Files app tracks every file it lists and leaves out one whose ID stays zero.
+extern bool g_phone_document_ids;
+bool document_ids();
 int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow = true);
 // The caller holds the inode stripe for the whole comparison and update.
 int compare_guest_flags(const char* file, uint32_t uid, uint32_t owner, uint32_t expected,

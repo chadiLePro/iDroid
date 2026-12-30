@@ -670,7 +670,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
     // source's mode whatever the umask, so it is set, not compared with what was asked for.
     d::set_guest_mode(dst, -1, guest.st_mode & 07777, false);
     uint32_t fl = d::get_guest_flags(src, -1, false);
-    if (d::g_macos_ssv) fl &= ~d::UF_TRACKED_;  // A copy has no claim on the source's versions.
+    if (d::document_ids()) fl &= ~d::UF_TRACKED_;  // A copy has no claim on the source's versions.
     if (fl) d::set_guest_flags(dst, -1, fl, false);
   }
   if (own) d::set_owner(dst, -1, proc::cred().euid, proc::cred().egid, false, true);
@@ -728,6 +728,46 @@ struct AttrStripe {
   uint8_t pad[64 - sizeof(shm::Lock)];
 };
 AttrStripe* g_attr_stripes = nullptr;
+
+// Document ID -> file, for APFS's lookup by document ID. IDs are handed out
+// in order, so the most recently seen documents share no slot.
+constexpr size_t kDocumentSlots = 4096;
+struct DocumentTable {
+  shm::Lock lock;
+  struct Slot {
+    uint32_t id;
+    int32_t fsid;
+    uint64_t ino;
+  } slots[kDocumentSlots];
+};
+DocumentTable* g_documents = nullptr;
+
+void note_document(uint32_t id, int32_t fsid, uint64_t ino) {
+  if (!g_documents || !d::g_phone_document_ids) return;
+  shm::Hold h(g_documents->lock);
+  g_documents->slots[id % kDocumentSlots] = {id, fsid, ino};
+}
+
+// The file that has the document ID now, or 0 where that is not known.
+uint64_t document_file(uint32_t id, int32_t fsid) {
+  if (!g_documents || !id) return 0;
+  DocumentTable::Slot s;
+  {
+    shm::Hold h(g_documents->lock);
+    s = g_documents->slots[id % kDocumentSlots];
+  }
+  if (s.id != id || s.fsid != fsid) return 0;
+  char guest[path::kMax], host[path::kMax];
+  auto current = [&] {
+    struct stat st;
+    uint32_t flags, now = 0;
+    return !path::resolve(guest, false, host) && !lstat(host, &st) && st.st_ino == s.ino &&
+           !d::read_guest_flags(host, -1, false, &flags, &now) && now == id;
+  };
+  const bool hint = lookup_inode_path(fsid, s.ino, guest, sizeof guest);
+  if (hint && current()) return s.ino;
+  return find_inode_path(fsid, s.ino, guest, sizeof guest, hint ? guest : nullptr) && current() ? s.ino : 0;
+}
 
 // Shared (dev, ino) -> POSIX mode (07777) table for symlinks. Linux fixes lstat() of a
 // symlink at 0777 and denies user.* xattrs on symlinks (EPERM), whereas XNU/APFS keeps a
@@ -981,7 +1021,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
     int fd = -1;
     ~Pin() { if (fd >= 0) close(fd); }
   } pin;
-  const char* locked_path = fd < 0 && d::g_macos_ssv && (common & 0x100000) ? host_path : nullptr;
+  const char* locked_path = fd < 0 && d::document_ids() && (common & 0x100000) ? host_path : nullptr;
   AttrHold order(locked_path, locked_path);
   if (locked_path) {
     pin.fd = open(host_path, O_PATH | O_CLOEXEC | (nofollow ? O_NOFOLLOW : 0));
@@ -1090,9 +1130,15 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
     d::whole_second_times(st);         // as stat reports them (darwin.h)
   }
   uint32_t flags = 0, document = 0;
-  if (d::g_macos_ssv && (rc & 0x100000)) {
+  if (d::document_ids() && (rc & 0x100000)) {
     AttrHold hold(st);
-    if (int e = document_flags(fd, &flags, &document)) return Sys::fail(e);
+    if (int e = document_flags(fd, &flags, &document)) {
+      if (d::g_macos_ssv) return Sys::fail(e);
+      // iOS listed such a file without an ID before: keep listing it.
+      flags = d::get_guest_flags(nullptr, fd, true);
+      document = 0;
+    }
+    if (document) note_document(document, devid, st.st_ino);
   } else if (rc & 0x40000) {
     flags = d::get_guest_flags(fd >= 0 ? nullptr : host_path, fd, !nofollow);
   }
@@ -1630,7 +1676,16 @@ Sys rename_files(const char* from, const char* to, unsigned flags) {
     return res;
   };
   const bool swap = flags & 2u;  // RENAME_EXCHANGE
-  if (!d::g_macos_ssv) return perform();
+  if (!d::g_macos_ssv) {
+    // Only a save over a tracked document needs more than the rename.
+    auto tracked = [](const char* name) {
+      uint32_t now, id;
+      return !d::read_guest_flags(name, -1, false, &now, &id) && id;
+    };
+    if (!d::document_ids() || !(tracked(to) || (swap && tracked(from)))) return perform();
+  }
+  // Where the ID cannot be kept, a Mac refuses the save. iOS, which kept none before, saves.
+  auto without_id = [&](int e) { return d::g_macos_ssv ? Sys::fail(e) : perform(); };
   // A second save to the same name must pin the new target, not the
   // previous one. The inode locks alone cannot serialize that lookup.
   AttrHold order(from, to);
@@ -1670,18 +1725,18 @@ Sys rename_files(const char* from, const char* to, unsigned flags) {
   // Reconcile any earlier interrupted save before changing a name, even
   // when the new name does not exist or is on another guest volume.
   if (source) {
-    if (int e = src.read()) return Sys::fail(e);
+    if (int e = src.read()) return without_id(e);
   }
   if (target && (source || swap)) {
-    if (int e = dst.read()) return Sys::fail(e);
+    if (int e = dst.read()) return without_id(e);
   }
   if (!source || !target || (flags & 1u) || src.st.st_ino == dst.st.st_ino ||
       volume_dev(from) != volume_dev(to) || (!dst.id && !swap) || src.id == dst.id) return perform();
   if (!src.at(from) || !dst.at(to)) return Sys::fail(d::EAGAIN_);
   // Both sides must be able to recover a staged record, even if the second write fails.
-  if (!src.readable || !dst.readable) return Sys::fail(d::EACCES_);
+  if (!src.readable || !dst.readable) return without_id(d::EACCES_);
 
-  if (int e = src.stage(dst.id)) return Sys::fail(e);
+  if (int e = src.stage(dst.id)) return without_id(e);
   int e = dst.stage(swap ? src.id : 0);
   Sys result = e ? Sys::fail(e) : perform();
   src.finish();
@@ -2008,6 +2063,7 @@ void init_ino_cache() {
   if (!g_ino_cache) g_ino_cache = shm::make<InoCache>();
   if (!g_attr_stripes) g_attr_stripes = shm::make<AttrStripe>(kAttrStripes + kNameStripes);
   if (!g_symlink_modes) g_symlink_modes = shm::make<SymlinkModeTable>();
+  if (!g_documents && d::g_phone_document_ids) g_documents = shm::make<DocumentTable>();
   if (!g_volumes) g_volumes = new (shm::alloc(sizeof(Volumes))) Volumes();
   d::g_read_only_folders = read_only_folders;
   d::g_on_attached_volume = on_attached_volume;
@@ -4304,6 +4360,20 @@ bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_
     memcpy(resp + 0x50, &zero, 8);
     if (!copy_out(data, resp, sizeof resp)) { *out = Sys::fail(d::EFAULT_); return true; }
     *out = Sys::ok();
+    return true;
+  }
+  if (req == 0xc0104a5du && d::g_phone_document_ids) {
+    // GenerationalStorage's lookup by document ID: {ID, 1, file ID out}, on the volume's
+    // mount point (as iOS 16's Files app asks about each document it lists).
+    struct { uint32_t id, op; uint64_t ino; } q;
+    if (!copy_in(&q, data, sizeof q)) { *out = Sys::fail(d::EFAULT_); return true; }
+    e = fd < 0 ? control_path(path_addr, options, gpath) : fd_guest_path(fd, gpath);
+    if (e) { *out = Sys::fail(e); return true; }
+    // Not ENOENT for a document unseen since the start: that would say it was deleted,
+    // and its saved versions with it.
+    q.ino = q.op == 1 ? document_file(q.id, mount_of(gpath).fsid) : 0;
+    *out = !q.ino ? Sys::fail(d::ENOTSUP_)
+                  : copy_out(data, &q, sizeof q) ? Sys::ok() : Sys::fail(d::EFAULT_);
     return true;
   }
   if (req == 0xc0684a87u /*APFSIOC_CLONEGROUP_ITERATE*/ ||

@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -158,6 +159,62 @@ static void test_getattrlist() {
   check(!get(name) && size == 33, "document ID uses the pinned file's size");
   replacement = watched = nullptr;
   darwin::g_macos_ssv = saved;
+}
+
+// What iOS 16's Files app asks of each file it lists: track it, read the ID it got, and look
+// the file up by that ID. An ID of zero made it leave every file out of its folders.
+static void test_phone_documents() {
+  darwin::g_phone_document_ids = true;
+  init_ino_cache();
+  const std::string name = "/private/var/outside/sent.jpg", file = path::root() + name;
+  const std::string other = "/private/var/outside/other.jpg", second = path::root() + other;
+  check(write_file(file, 11) && write_file(second, 22), "prepare documents");
+  auto attrs = [](const std::string& guest, uint32_t* flags, uint32_t* id) {
+    uint32_t al[6] = {5, 0x140000, 0, 0, 0, 0};  // ATTR_CMN_FLAGS and ATTR_CMN_DOCUMENT_ID
+    memset(guest_buf, 0, 128);
+    Sys r = getattrlist_path(guest.c_str(), reinterpret_cast<uint64_t>(al), reinterpret_cast<uint64_t>(guest_buf), 128, 0);
+    memcpy(flags, guest_buf + 4, 4);
+    memcpy(id, guest_buf + 8, 4);
+    return r.err;
+  };
+  auto inode = [](const std::string& host) {
+    struct stat st{};
+    return stat(host.c_str(), &st) ? 0 : static_cast<uint64_t>(st.st_ino);
+  };
+  struct Query { uint32_t id, op; uint64_t ino; };
+  auto find = [](uint32_t id, uint64_t* ino) {
+    Query q{id, 1, 0};
+    Sys r = call_fsctl_path("/private/var", 0xc0104a5du, &q, 1);
+    *ino = q.ino;
+    return r.err;
+  };
+  uint32_t flags, id, again;
+  uint64_t ino;
+  check(!attrs(name, &flags, &id) && !flags && !id, "an untracked file has no document ID");
+  check(!darwin::set_guest_flags(file.c_str(), -1, darwin::UF_TRACKED_) && !attrs(name, &flags, &id) &&
+            flags == darwin::UF_TRACKED_ && id, "a tracked file has a document ID on iOS 16");
+  check(!find(id, &ino) && ino && ino == inode(file), "a document is found by its ID");
+  check(find(id + 1000, &ino) == darwin::ENOTSUP_, "an unseen document ID is not reported as deleted");
+  const std::string moved = "/private/var/outside/moved.jpg", to = path::root() + moved;
+  check(!rename_files(file.c_str(), to.c_str(), 0).err && !find(id, &ino) && ino == inode(to) &&
+            !attrs(moved, &flags, &again) && again == id, "a renamed document keeps its ID");
+  check(!rename_files(second.c_str(), to.c_str(), 0).err && !attrs(moved, &flags, &again) && again == id &&
+            !find(id, &ino) && ino == inode(to), "a save over a document keeps its ID");
+  // Tracked before IDs were kept: only the flag was stored.
+  const uint32_t tracked = darwin::UF_TRACKED_;
+  check(write_file(second, 5) && !setxattr(second.c_str(), "user.idroid.flags", &tracked, sizeof tracked, 0) &&
+            !attrs(other, &flags, &again) && again && again != id && !find(again, &ino) && ino == inode(second),
+        "a file tracked by an earlier version gets its own ID");
+  const uint64_t broken = darwin::UF_TRACKED_;
+  check(!setxattr(second.c_str(), "user.idroid.flags", &broken, sizeof broken, 0) && !attrs(other, &flags, &again) && !again,
+        "a file whose record is unusable is still listed");
+  check(!unlink(to.c_str()) && find(id, &ino) == darwin::ENOTSUP_, "a removed document is not found");
+  darwin::g_phone_document_ids = false;
+  Query q{id, 1, 0};
+  Sys out{};
+  check(!apfs_fsctl(-1, reinterpret_cast<uint64_t>("/private/var"), 0xc0104a5du, reinterpret_cast<uint64_t>(&q), 1, &out),
+        "other guests' lookups by document ID are left as they were");
+  unlink(second.c_str());
 }
 
 static bool query_vol_spaceused(const char* guest_path, uint64_t* used_out) {
@@ -457,6 +514,8 @@ int main() {
           "fsetattrlist with kFilesecNoAcl removes stored ACL");
     if (afd >= 0) close(afd);
   }
+
+  test_phone_documents();
 
   std::string rm = std::string("rm -rf ") + root;
   if (system(rm.c_str()) != 0) {}
