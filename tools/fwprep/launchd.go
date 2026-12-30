@@ -1510,6 +1510,11 @@ func jobCmd(args []string) (result error) {
 	if stageErr != nil || jobErr != nil || packagesErr != nil {
 		return errors.Join(packagesErr, stageErr, jobErr)
 	}
+	if *emulated {
+		if err := patchLaunchd16(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot give extensions the time to start: %v\n", err)
+		}
+	}
 	if err := refreshCachePatches(*root); err != nil {
 		return errors.Join(err, ensureOwnJobs(*root))
 	}
