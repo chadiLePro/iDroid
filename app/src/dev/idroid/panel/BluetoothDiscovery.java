@@ -47,7 +47,6 @@ final class BluetoothDiscovery {
     // idle. Only a request following panel input can start a scan. Consume
     // that input once, even if the guest immediately changes its filters.
     private long interaction, sequence, consumed;
-    private boolean here;
     // Allow a scan in Settings followed immediately by a scan in an app.
     // Each of three slots can be used once per rolling thirty seconds.
     private final long[] available = new long[3];
@@ -56,12 +55,10 @@ final class BluetoothDiscovery {
     synchronized void input(long now) {
         interaction = now;
         ++sequence;
-        here = true;
     }
 
     synchronized void pause() {
         consumed = sequence;
-        here = false;
     }
 
     // Snapshot eligibility before waiting for a stable scan. A second tap
@@ -82,10 +79,11 @@ final class BluetoothDiscovery {
         return new Request(now, recent ? sequence : 0);
     }
 
-    // iOS's Bluetooth page inquires again and again while it is open. The panel is still in
-    // front and was touched lately: the page's next inquiries need no tap of their own.
+    // iOS's Bluetooth page inquires again and again while it is open. The panel was touched
+    // lately: the page's next inquiries need no tap of their own, also after something of
+    // Android's was in front for a moment. The link is open only while the panel is in front.
     synchronized boolean continues(long now) {
-        return here && now >= interaction && now - interaction <= 60_000;
+        return sequence > 0 && now >= interaction && now - interaction <= 300_000;
     }
 
     synchronized boolean consume(Request request) {
@@ -281,6 +279,28 @@ final class BluetoothDiscovery {
         byte[] packet = classic(address, deviceClass, name, 10);
         if (packet != null) packet[9] = (byte) rssi;
         return packet;
+    }
+
+    static final int MAX_SERVICES = 24;
+
+    // The 16-bit services after the name and a zero, little-endian: at most those that leave a
+    // name its room in an Extended Inquiry Response.
+    static byte[] withServices(byte[] record, int[] services) {
+        int n = Math.min(services.length, MAX_SERVICES);
+        if (n == 0) return record;
+        byte[] packet = java.util.Arrays.copyOf(record, record.length + 1 + 2 * n);
+        for (int i = 0; i < n; ++i) {
+            packet[record.length + 1 + 2 * i] = (byte) services[i];
+            packet[record.length + 2 + 2 * i] = (byte) (services[i] >> 8);
+        }
+        return packet;
+    }
+
+    // The 16-bit form of a service on the Bluetooth base UUID, or 0.
+    static int shortUuid(java.util.UUID uuid) {
+        long high = uuid.getMostSignificantBits();
+        return uuid.getLeastSignificantBits() == 0x800000805f9b34fbL && (high & 0xffff0000ffffffffL) == 0x1000L
+                ? (int) (high >> 32) : 0;
     }
 
     // A newly bonded peer may never have been seen in Inquiry. No RSSI.

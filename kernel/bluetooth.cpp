@@ -369,8 +369,19 @@ bool classic_record(const uint8_t* record, size_t n, unsigned prefix) {
 
 // Inquiry Result, Inquiry Result with RSSI and Extended Inquiry Result
 // (Vol 4 E, 7.7.2, 7.7.33 and 7.7.38). The panel supplies data, never
-// packet headers or EIR fields. Only the last mode carries a device name.
+// packet headers or EIR fields. Only the last mode carries a device name, and the 16-bit
+// services that can follow it and a zero: iOS 16 lists an accessory by those or by its class.
+constexpr size_t kInquiryServices = 48;
 unsigned inquiry_result(unsigned mode, const uint8_t* record, size_t n, uint8_t* out) {
+  size_t services = 0;
+  const uint8_t* list = nullptr;
+  if (n > 10)
+    if (const void* zero = memchr(record + 10, 0, n - 10)) {
+      list = static_cast<const uint8_t*>(zero) + 1;
+      services = record + n - list;
+      n = list - 1 - record;
+      if (!services || (services & 1) || services > kInquiryServices) return 0;
+    }
   if (!classic_record(record, n, 10)) return 0;
   int rssi = static_cast<int8_t>(record[9]);
   if (rssi < -127 || rssi > 20) return 0;
@@ -386,14 +397,20 @@ unsigned inquiry_result(unsigned mode, const uint8_t* record, size_t n, uint8_t*
     const uint8_t* name = record + 10;
     size_t length = n - 10;
     // 240 EIR octets include length and AD type. Cut only between UTF-8 characters.
-    if (length > 238) {
-      length = 238;
+    const size_t room = 238 - (services ? services + 2 : 0);
+    if (length > room) {
+      length = room;
       while (length && (name[length] & 0xc0) == 0x80) --length;
       if (!length) return 0;
     }
     out[18] = 1 + length;
     out[19] = length == n - 10 ? 9 : 8;  // complete or shortened local name
     memcpy(out + 20, name, length);
+    if (services) {
+      out[20 + length] = 1 + services;
+      out[21 + length] = 2;  // some of its 16-bit services
+      memcpy(out + 22 + length, list, services);
+    }
   }
   return 3u + out[2];
 }
@@ -907,7 +924,7 @@ void* serve(void* opaque) {
         }
       }
       if (fds[3].revents) {
-        uint8_t record[10 + 248], result[258]{};
+        uint8_t record[10 + 248 + 1 + kInquiryServices], result[258]{};
         ssize_t n = recv(inquiry, record, sizeof record, MSG_TRUNC);
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (n <= 0) close(std::exchange(inquiry, -1));

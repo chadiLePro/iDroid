@@ -133,6 +133,7 @@ final class BluetoothPairing extends BroadcastReceiver {
         stopCarInquiry();
         car = incoming;
         peer = socket;
+        if (Gpu.cpuOnlySystem(activity)) BluetoothSearch.stop();
         selected = audio.take(request, requestedAt);
         audio.clear();
         boot = Kernel.generation();
@@ -188,7 +189,8 @@ final class BluetoothPairing extends BroadcastReceiver {
                 handler.postDelayed(start, 100);
                 return;
             }
-            if (!BluetoothInquiry.idle(activity, adapter) || !open()) {
+            // Android pairs with a watch or another accessory connected too.
+            if ((!Gpu.cpuOnlySystem(activity) && !BluetoothInquiry.idle(activity, adapter)) || !open()) {
                 stop();
                 return;
             }

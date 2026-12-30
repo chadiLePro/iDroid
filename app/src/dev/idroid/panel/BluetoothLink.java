@@ -266,6 +266,9 @@ final class BluetoothLink {
                 });
                 return true;
             }
+            // iOS 16's page searches for as long as it is open. Android's question whether this
+            // phone may be seen took the front from it after every inquiry, and ended the search.
+            if (msg[0] == 'V' && Gpu.cpuOnlySystem(activity)) return false;
             if (msg[0] == 'V') {
                 synchronized (this) {
                     if (closed || visibility != null || !offer.hasInput()) return false;
@@ -350,7 +353,9 @@ final class BluetoothLink {
     private void scan(LocalSocket peer, StructPollfd[] fds, boolean classicRequest, long requested) {
         try (LocalSocket owned = peer) {
             if (closed || Os.poll(fds, 0) != 0) return;
-            if (classicRequest) BluetoothInquiry.scan(activity.getApplicationContext(), fds, inquiry, pairing, requested);
+            if (classicRequest && Gpu.cpuOnlySystem(activity))
+                BluetoothSearch.scan(activity.getApplicationContext(), fds, inquiry, pairing);
+            else if (classicRequest) BluetoothInquiry.scan(activity.getApplicationContext(), fds, inquiry, pairing, requested);
             else scanLe(owned.getFileDescriptor(), fds);
         } catch (ErrnoException | IOException | RuntimeException e) {
             if (!closed) Log.w(TAG, "Bluetooth scan unavailable");

@@ -214,6 +214,24 @@ int main() {
   Bytes expected{4,47,255,1,6,5,4,3,2,1,1,0,0x18,4,0x24,0,0,200,3,9,'B','T'};
   expected.resize(258);
   assert(event(rx) == expected);
+  // The services after the name: iOS 16 lists an accessory by those or by its class.
+  Bytes speaker = audio;
+  speaker.insert(speaker.end(), {0, 0x0b, 0x11, 0x1e, 0x11});
+  send_bytes(br, Bytes(speaker.begin(), speaker.end() - 1));  // half a service
+  send_bytes(br, Bytes(speaker.begin(), speaker.end() - 4));  // none
+  send_bytes(br, speaker);
+  Bytes listed = expected;
+  const uint8_t field[] = {5,2,0x0b,0x11,0x1e,0x11};
+  std::copy(std::begin(field), std::end(field), listed.begin() + 22);
+  assert(event(rx) == listed);
+  Bytes both(audio.begin(), audio.begin() + 10);
+  both.resize(10 + 248, 'X');
+  both.push_back(0);
+  both.resize(both.size() + 48, 0x11);
+  send_bytes(br, both);
+  Bytes full = event(rx);
+  assert(full.size() == 258 && full[18] == 189 && full[19] == 8 && full[207] == 'X' &&
+         full[208] == 49 && full[209] == 2 && full[210] == 0x11 && full[257] == 0x11);
   // Incomplete UTF-8 at the EIR boundary must not reach bluetoothd.
   Bytes large(audio.begin(), audio.begin() + 10);
   large.resize(10 + 237, 'X');

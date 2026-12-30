@@ -75,7 +75,7 @@ public final class BluetoothDiscoveryTest {
             classic.input(i);
             check(classic.consume(classic.request(i)));  // active headset, skip radio
             check(!classic.request(i).hasInput());      // idle repeat cannot reuse the gesture
-            check(classic.continues(i) && classic.continues(i + 60_000) && !classic.continues(i + 60_001));
+            check(classic.continues(i) && classic.continues(i + 300_000) && !classic.continues(i + 300_001));
         }
         classic.input(4);
         check(classic.consume(classic.request(4)) && classic.tryStart(5, () -> true));
@@ -248,6 +248,15 @@ public final class BluetoothDiscoveryTest {
         check(BluetoothDiscovery.accessory(address, 0x540, -12, null) == null);
         check(BluetoothDiscovery.accessory(address, 0x540, -12, "   ") == null);
         check(BluetoothDiscovery.accessory(address, 0x540, -12, "a\0b") == null);
+        byte[] keys = BluetoothDiscovery.accessory(address, 0x540, -12, "Keys");
+        check(BluetoothDiscovery.withServices(keys, new int[0]) == keys);
+        check(Arrays.equals(BluetoothDiscovery.withServices(keys, new int[]{0x110b, 0x111e}),
+                new byte[]{1,2,3,4,5,6,0x40,5,0,-12,'K','e','y','s',0,0x0b,0x11,0x1e,0x11}));
+        check(BluetoothDiscovery.withServices(keys, new int[99]).length
+                == keys.length + 1 + 2 * BluetoothDiscovery.MAX_SERVICES);
+        check(BluetoothDiscovery.shortUuid(java.util.UUID.fromString("0000110b-0000-1000-8000-00805f9b34fb")) == 0x110b);
+        check(BluetoothDiscovery.shortUuid(java.util.UUID.fromString("0001110b-0000-1000-8000-00805f9b34fb")) == 0);
+        check(BluetoothDiscovery.shortUuid(java.util.UUID.fromString("0000110b-0000-1000-8000-00805f9b34fc")) == 0);
         String max = new String(new char[248]).replace('\0', 'a');
         check(BluetoothDiscovery.accessory(address, 0x540, -12, max).length == 258);
         check(BluetoothDiscovery.accessory(address, 0x540, -12, max.substring(1) + "音") == null);

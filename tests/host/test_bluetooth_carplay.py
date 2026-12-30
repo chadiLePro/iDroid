@@ -222,6 +222,8 @@ STUBS = {
         static android.bluetooth.BluetoothAdapter adapter(android.content.Context c) { return adapter; }
         static boolean permitted(android.content.Context c) { return permitted; }
     """,
+    "dev.idroid.panel.Gpu": "static boolean cpuOnlySystem(android.content.Context c) { return false; }",
+    "dev.idroid.panel.BluetoothSearch": "static void stop() {}",
     "dev.idroid.panel.BluetoothInquiry": """
         static int deviceClass(android.bluetooth.BluetoothClass c) { return 0; }
     """,
