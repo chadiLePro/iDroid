@@ -21,7 +21,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v43-ios16b\n"
+const launchdPruneVersion = "p1-2-v43-ios16c\n"
 
 // Daemons backed by the App cryptex (141-08824-252.dmg). When a root lacks
 // private/preboot/Cryptexes/App (e.g. an older root booting offline before backfill, or a
@@ -772,8 +772,10 @@ var watchDisabledLabels = []string{
 
 // Disabled on iOS 16 only, where they crash at every start: identityservicesd asserts on
 // an IDSGroupAgent with no interface name, WirelessRadioManagerd throws for want of the
-// AppleBaseband driver, photoanalysisd traps (brk) at each start.
+// AppleBaseband driver, photoanalysisd traps (brk) at each start. announced (Siri's announcements
+// and intercom) uses its connection to callservicesd, which does not run, after it is freed.
 var ios16DisabledLabels = []string{
+	"com.apple.announced",
 	"com.apple.photoanalysisd",
 	"com.apple.identityservicesd",
 	"com.apple.WirelessRadioManager",

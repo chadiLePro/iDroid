@@ -94,7 +94,6 @@ HOST_TESTS="
   cellular16daemontest
   commcenter16test
   parallax16test
-  battery16test
   msgtest
   psettest
   kcdatatest
@@ -532,7 +531,7 @@ if [ "$TARGET" = local ] && [ ! -x build/host/cellulartest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     tests/host/cellulartest.cpp kernel/cellular.cpp kernel/shm.cpp kernel/counter.cpp kernel/log.cpp -o build/host/cellulartest
 fi
-for c in cellular16test cellular16daemontest commcenter16test parallax16test battery16test; do
+for c in cellular16test cellular16daemontest commcenter16test parallax16test; do
   [ "$TARGET" = local ] || break
   "${CC_HOST:-cc}" -std=gnu11 -O1 -fno-builtin -Wall "tests/host/$c.c" -o "build/host/$c"
 done

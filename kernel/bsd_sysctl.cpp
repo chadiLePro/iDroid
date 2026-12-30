@@ -593,7 +593,7 @@ Sys cellular_usage(const uint64_t* a) {
   return copy_out(a[2], &usage, sizeof usage) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
-// net.idroid.battery: battery::Details, for iOS's Settings (guest/panel/Battery16.c) and root.
+// net.idroid.battery: battery::Details, for root's tools.
 Sys battery_value(const uint64_t* a) {
   if (!identity::phone()) return Sys::fail(d::ENOENT_);
   if (proc::cred().euid != 0 && strcmp(g_exe_path, "/Applications/Preferences.app/Preferences"))

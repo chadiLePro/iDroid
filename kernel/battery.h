@@ -39,7 +39,7 @@ inline constexpr uint32_t kScreenMagic = 0x52504449;  // 'IDPR'
 void screen_hz(uint32_t hz);
 uint32_t screen_hz();
 
-// All of it, for Settings' Battery page: sysctl net.idroid.battery (guest/panel/Battery16.c).
+// All of it: sysctl net.idroid.battery.
 struct Details {
   Report report;
   int32_t health, design, charge_seconds;

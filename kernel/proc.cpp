@@ -767,14 +767,6 @@ int guest_env(const char* gpath, const char** out) {
         parallax_ok())
       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-parallax16.dylib";
   }
-  // What Android says of the battery, on Settings' Battery page (guest/panel/Battery16.c).
-  if (identity::phone() && identity::os_major() == 16 && !strcmp(gpath, "/Applications/Preferences.app/Preferences")) {
-    for (int i = 0; i < n; ++i)
-      if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
-    char host[path::kMax];
-    if (path::resolve("/usr/libexec/idroid-battery16.dylib", true, host) == 0 && access(host, R_OK) == 0)
-      out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-battery16.dylib";
-  }
   // The status bar, Camera and AirDrop adapters below are written to iOS 27's classes: an
   // older system keeps its own behavior.
   const bool adapters = identity::os_major() >= 17;
@@ -2478,9 +2470,19 @@ SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_
   return p;
 }
 
+// iOS 16's push connection, Live Activities and battery recorder, and healthd's steps: each does its
+// work while it looks idle. They go when memory itself is low (shed_tier), not for swap in use.
+static bool works_while_idle(std::string_view path) {
+  if (!identity::phone() || identity::os_major() >= 17) return false;
+  for (std::string_view end : {"/ApplePushService.framework/apsd", "/SessionCore.framework/Support/liveactivitiesd",
+                               "/AggregateDictionary.framework/Support/aggregated", "/HealthKit.framework/healthd"})
+    if (path.ends_with(end)) return true;
+  return false;
+}
+
 bool is_early_shed_idle_daemon(const char* path, const DirtyState& dirty, int64_t now_ns,
                                const MemoryStatus& memstat) {
-  if (!path || !*path) return false;
+  if (!path || !*path || works_while_idle(path)) return false;
   if (!(dirty.flags & DirtyState::kTracked)) return false;
   if (dirty.flags & DirtyState::kLaunching) return false;
   if (dirty.dirty()) return false;
@@ -2534,12 +2536,6 @@ IdleExitPolicy idle_exit_policy(int64_t uptime_ns, int64_t hidden_for_ns, int li
   return p;
 }
 
-// iOS 16's healthd takes the steps from CoreMotion only while it runs, 75 s apart (fwprep's
-// ios16CodePatches): ended after 60 s without work it never got to the first ones.
-static bool collects_steps(std::string_view path) {
-  return path.ends_with("/HealthKit.framework/healthd") && identity::phone() && identity::os_major() < 17;
-}
-
 bool is_reapable_idle_exit(const char* path, const DirtyState& dirty, const MemoryStatus& memstat,
                            int64_t now_ns, int64_t min_idle_ns, bool allow_early_appex) {
   if (!path || !*path || min_idle_ns <= 0) return false;
@@ -2561,7 +2557,7 @@ bool is_reapable_idle_exit(const char* path, const DirtyState& dirty, const Memo
       (now_ns - idle_at_ns) < need_idle) {
     return false;
   }
-  if (is_protected_daemon(path) || collects_steps(path)) return false;
+  if (is_protected_daemon(path) || works_while_idle(path)) return false;
   const std::string_view gp(path);
   if (gp.find(".appex/") != std::string_view::npos)
     return allow_early_appex && is_early_shed_appex(path);

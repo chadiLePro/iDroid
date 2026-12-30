@@ -97,6 +97,8 @@ final class GuestFiles {
             copyCached(c, "assets/daemons-ios16/", new File(root, "usr/libexec"));
             // The two names the Metal bundle opens for OpenGL ES shaders (scripts/build-gl16.sh).
             copyCached(c, "assets/gl-ios16/", root);
+            // fix38 to fix41 put a group of their own on Settings' Battery page.
+            deleteRetiredDaemons(root, "idroid-battery16.dylib");
         }
         else deleteRetiredDaemons(root, "idroid-cellular", "idroid-commcenter", "idroid-parallax16.dylib",
                 "idroid-battery16.dylib");
