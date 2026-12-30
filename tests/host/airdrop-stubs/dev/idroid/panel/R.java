@@ -8,5 +8,7 @@ public final class R {
         public static final int airdrop_not_opened = 2;
         public static final int airdrop_cannot_send = 3;
         public static final int airdrop_partial = 4;
+        public static final int airdrop_menu_opening = 5;
+        public static final int airdrop_menu_not_opened = 6;
     }
 }

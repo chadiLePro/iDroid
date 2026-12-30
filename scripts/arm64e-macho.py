@@ -5,8 +5,8 @@
 own loads: python3 scripts/arm64e-macho.py LIBRARY
 
 ikernel runs arm64e with the pointer authentication keys off, so plain arm64 code is right there;
-the CPU subtype and the format of the pointers dyld binds are what differ. Pointers into the
-library itself are refused: there are none in what this is for."""
+the CPU subtype and the format of the pointers dyld binds and rebases are what differ. It keeps
+them unsigned, those into the library itself (an Objective-C class has some) as well."""
 import struct
 import sys
 
@@ -49,11 +49,14 @@ def convert(data):
             while True:
                 old = struct.unpack_from("<Q", data, where)[0]
                 ordinal, addend, step = old & 0xFFFFFF, old >> 24 & 0xFF, (old >> 51 & 0xFFF) * 4
-                if not old >> 63:
-                    raise ValueError("a pointer into the library itself")
                 if step % 8 or where % 8:
                     raise ValueError("a pointer that is not aligned")
-                struct.pack_into("<Q", data, where, ordinal | addend << 32 | step // 8 << 51 | 1 << 62)
+                new = ordinal | addend << 32 | 1 << 62
+                if not old >> 63:  # a rebase: its target counts from the header, where the library's addresses start
+                    if segments[0][0]:
+                        raise ValueError("a library that is not linked at 0")
+                    new = old & 0xFFFFFFFFF | (old >> 36 & 0xFF) << 43
+                struct.pack_into("<Q", data, where, new | step // 8 << 51)
                 bound += 1
                 if not step:
                     break

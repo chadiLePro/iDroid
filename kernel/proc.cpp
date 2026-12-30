@@ -792,8 +792,8 @@ int guest_env(const char* gpath, const char** out) {
         dialer_ok(from))
       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-dialer16.dylib";
   }
-  // The status bar, Camera and AirDrop adapters below are written to iOS 27's classes: an
-  // older system keeps its own behavior.
+  // The status bar and Camera adapters below are written to iOS 27's classes: an older system
+  // keeps its own behavior.
   const bool adapters = identity::os_major() >= 17;
   // Only SpringBoard draws the shared status bar and the Home Screen. The library keeps the
   // stock choice where there is one, and is told where the panel has its camera hole. Respect
@@ -828,13 +828,16 @@ int guest_env(const char* gpath, const char** out) {
       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-map-snapshot.dylib";
   }
   // AirDrop's window in the share sheet: its adapter hands what is shared to Android's Quick
-  // Share, since there is no AWDL here to find anyone with (guest/airdrop/AirDrop.m).
-  if (adapters && identity::phone() && std::string_view(gpath).ends_with("/Sharing.framework/PlugIns/AirDrop.appex/AirDrop")) {
+  // Share, since there is no AWDL here to find anyone with (guest/airdrop/AirDrop.m). iOS 16 has
+  // a build of its own, and Android's whole share menu.
+  if ((adapters || identity::os_major() == 16) && identity::phone() && std::string_view(gpath).ends_with("/Sharing.framework/PlugIns/AirDrop.appex/AirDrop")) {
     for (int i = 0; i < n; ++i)
       if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
     char host[path::kMax];
-    if (path::resolve("/usr/libexec/idroid-airdrop.dylib", true, host) == 0 && access(host, R_OK) == 0)
-      out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-airdrop.dylib";
+    static constexpr char kVariable[] = "DYLD_INSERT_LIBRARIES=";
+    const char* library = adapters ? "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-airdrop.dylib"
+                                   : "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-airdrop16.dylib";
+    if (path::resolve(library + sizeof kVariable - 1, true, host) == 0 && access(host, R_OK) == 0) out[n++] = library;
   }
   // The JDK's ZGC on macOS takes 47-bit addresses as given and puts its heap at 4 TiB and up
   // (from 4 to 8 TiB at the least). Guest addresses end below that (vm::guest_hi; Android's

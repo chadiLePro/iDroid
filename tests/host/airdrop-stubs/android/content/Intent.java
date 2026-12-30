@@ -10,6 +10,7 @@ public class Intent {
     public static final String ACTION_SEND_MULTIPLE = "android.intent.action.SEND_MULTIPLE";
     public static final String EXTRA_TEXT = "android.intent.extra.TEXT";
     public static final String EXTRA_STREAM = "android.intent.extra.STREAM";
+    public static final String EXTRA_EXCLUDE_COMPONENTS = "android.intent.extra.EXCLUDE_COMPONENTS";
     public static final int FLAG_GRANT_READ_URI_PERMISSION = 1;
 
     private final String action;
@@ -22,6 +23,7 @@ public class Intent {
     private Uri stream;
     private ArrayList<Uri> streams;
     private boolean chooser;
+    private ComponentName[] excluded;
 
     public Intent(String action) { this.action = action; }
 
@@ -55,6 +57,10 @@ public class Intent {
         if (EXTRA_STREAM.equals(name)) this.stream = value;
         return this;
     }
+    public Intent putExtra(String name, ComponentName[] value) {
+        if (EXTRA_EXCLUDE_COMPONENTS.equals(name)) this.excluded = value;
+        return this;
+    }
     public Intent putParcelableArrayListExtra(String name, ArrayList<Uri> value) {
         if (EXTRA_STREAM.equals(name)) this.streams = value == null ? null : new ArrayList<>(value);
         return this;
@@ -69,6 +75,7 @@ public class Intent {
     public String getStringExtra(String name) { return EXTRA_TEXT.equals(name) ? text : null; }
     public Uri getStream() { return stream; }
     public ArrayList<Uri> getStreams() { return streams; }
+    public ComponentName[] getExcluded() { return excluded; }
     public boolean isChooser() { return chooser; }
 
     public static Intent createChooser(Intent target, CharSequence title) {

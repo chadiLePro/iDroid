@@ -282,6 +282,11 @@ if [ -f build/guest-cellular16/idroid-cellular ]; then
   else
     echo "build-apk.sh: no build/guest-dialer16: calls in iOS 16 will not open Android's dialer"
   fi
+  if [ -f build/guest-airdrop16/idroid-airdrop16.dylib ]; then
+    cp build/guest-airdrop16/idroid-airdrop16.dylib "$O/assets/daemons-ios16/"
+  else
+    echo "build-apk.sh: no build/guest-airdrop16: iOS 16's AirDrop will not open Android's share menu"
+  fi
   (cd "$O" && zip -q -r base.apk assets/daemons-ios16)
 else
   echo "build-apk.sh: no build/guest-cellular16/idroid-cellular: iOS 16 will show no mobile signal"

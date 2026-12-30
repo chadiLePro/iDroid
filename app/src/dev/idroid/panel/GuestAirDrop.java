@@ -4,6 +4,7 @@ package dev.idroid.panel;
 
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -31,6 +32,8 @@ import java.util.ArrayList;
  * opened Quick Share, "send-….failed" if nothing opens. A share goes as a whole or not at all.
  * Localized status texts from app/res/values*&#47;airdrop.xml are written to ".strings" in the
  * same directory so the guest window uses Android's string resources in the guest language.
+ *
+ * iOS 16 asks for Android's whole share menu instead, where Quick Share is one of the choices.
  *
  * Its thread and the watch on that directory stay for as long as the app's process does.
  */
@@ -78,9 +81,10 @@ final class GuestAirDrop {
     private static void writeStrings(Context c, File dir) {
         try {
             Context guest = guestContext(c);
+            boolean menu = Gpu.cpuOnlySystem(c);
             writeStrings(dir,
-                    guest.getString(R.string.airdrop_looking),
-                    guest.getString(R.string.airdrop_not_opened),
+                    guest.getString(menu ? R.string.airdrop_menu_opening : R.string.airdrop_looking),
+                    guest.getString(menu ? R.string.airdrop_menu_not_opened : R.string.airdrop_not_opened),
                     guest.getString(R.string.airdrop_cannot_send),
                     guest.getString(R.string.airdrop_partial));
         } catch (IOException | RuntimeException e) {
@@ -248,7 +252,13 @@ final class GuestAirDrop {
     private static boolean open(MainActivity panel, Intent intent) {
         // Android drops what an app opens from behind, and startActivity does not say so.
         if (!panel.onScreen() || panel.isFinishing() || panel.isDestroyed()) return false;
+        panel.unpinIfPinned();  // a pinned screen lets nothing else open; pinned again on the way back
         try {
+            if (Gpu.cpuOnlySystem(panel)) {
+                panel.startActivity(Intent.createChooser(intent, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
+                        new ComponentName[]{new ComponentName(panel, SendActivity.class)}));  // back into iOS
+                return true;
+            }
             try {
                 // GMS now exposes multiple ACTION_SEND handlers (Quick Share, Wallet, Tap to Share),
                 // so target Quick Share directly before falling back to the package or chooser.

@@ -407,6 +407,31 @@ public final class AirDropProviderTest {
                         && noQsFail.started.isEmpty()
                         && !new File(store, "send-chooser-fail").exists());
 
+        // 7b) iOS 16 opens Android's whole share menu, without iDroid's own way back into iOS.
+        Gpu.ios16 = true;
+        MainActivity menu = new MainActivity();
+        MainActivity.current = menu;
+        File s7b = makeShare(airDir, "send-menu");
+        Files.write(new File(s7b, "a.jpg").toPath(), new byte[] {1});
+        o1.onEvent(FileObserver.MOVED_TO, "send-menu");
+        check("iOS 16 unpins the screen and opens the share menu",
+                new File(airDir, "send-menu.opened").isFile() && menu.unpinned
+                        && menu.started.size() == 1
+                        && menu.started.get(0).isChooser()
+                        && menu.started.get(0).getPackage() == null
+                        && menu.started.get(0).getStream() != null
+                        && menu.started.get(0).getExcluded().length == 1
+                        && ".SendActivity".equals(menu.started.get(0).getExcluded()[0].getShortClassName()));
+        MainActivity noMenu = new MainActivity();
+        noMenu.chooserError = new ActivityNotFoundException();
+        MainActivity.current = noMenu;
+        File s7c = makeShare(airDir, "send-no-menu");
+        Files.write(new File(s7c, "a.jpg").toPath(), new byte[] {1});
+        o1.onEvent(FileObserver.MOVED_TO, "send-no-menu");
+        check("iOS 16 without a share menu writes .failed",
+                new File(airDir, "send-no-menu.failed").isFile() && noMenu.started.isEmpty());
+        Gpu.ios16 = false;
+
         // 8) Invalid share via start() (empty) -> .failed, nothing opened, cache cleaned.
         MainActivity badPanel = new MainActivity();
         MainActivity.current = badPanel;

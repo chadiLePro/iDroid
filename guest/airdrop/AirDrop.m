@@ -7,7 +7,9 @@
 // tapped in it, puts that into kAirDropDir for the app (GuestAirDrop.java), and closes the window
 // once the app says that Quick Share opened.
 //
-// The classes and methods named here are AirDrop.appex's own, in iOS 27.2.1 (24B156); without
+// The classes and methods named here are AirDrop.appex's own, in iOS 27.2.1 (24B156) and, but for
+// the name of one class (navigation), in iOS 16.6.1 (20G81), for which scripts/build-airdrop16.sh
+// builds this without Apple's SDK; there the app opens Android's whole share menu. Without
 // any one of them, or with another signature, the window stays as it is (start).
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -47,6 +49,12 @@ static NSDictionary<NSString *, NSString *> *loadStrings(void) {
     if (value.length) out[key] = value;
   }
   return out;
+}
+
+// The window. It is written in Swift since some iOS after 16.
+static Class navigation(void) {
+  Class c = objc_getClass("AirDrop.AirDropNavigationController");
+  return c ? c : objc_getClass("AirDropNavigationController");
 }
 
 static void discardPath(NSString *path) {
@@ -342,7 +350,7 @@ static void performActivity(id self, SEL _cmd) {  // every gotProvider of the sh
 }
 
 static void appeared(id self, SEL _cmd, BOOL animated) {
-  Class superClass = class_getSuperclass(objc_getClass("AirDrop.AirDropNavigationController"));
+  Class superClass = class_getSuperclass(navigation());
   IMP superImp = class_getMethodImplementation(superClass, _cmd);
   if (superImp) ((void (*)(id, SEL, BOOL))superImp)(self, _cmd, animated);
   AirDropShare *last = gShare;
@@ -384,7 +392,7 @@ static BOOL hasMethod(Class c, const char *name, const char *types) {
 
 __attribute__((constructor)) static void start(void) {
   @autoreleasepool {
-    Class nav = objc_getClass("AirDrop.AirDropNavigationController");
+    Class nav = navigation();
     Class browser = objc_getClass("AirDropBrowserViewController");
     Class activity = objc_getClass("AirDropExtensionActivity");
     // Another iOS: leave its AirDrop as it is.

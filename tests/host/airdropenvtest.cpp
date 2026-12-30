@@ -16,6 +16,8 @@
 #include <string_view>
 
 static bool g_is_phone = true;
+static int g_os = 27;
+static const char* g_dylib = "/usr/libexec/idroid-airdrop.dylib";
 static char g_dylib_host[idroid::path::kMax];
 
 namespace idroid {
@@ -40,11 +42,11 @@ void logf(const char* fmt, ...) {
 namespace identity {
 bool phone() { return g_is_phone; }
 bool mac() { return false; }
-int os_major() { return 27; }
+int os_major() { return g_os; }
 }  // namespace identity
 namespace path {
 int resolve(const char* gpath, bool, char* host_out, char*, const char*, bool) {
-  if (strcmp(gpath, "/usr/libexec/idroid-airdrop.dylib") == 0) {
+  if (strcmp(gpath, g_dylib) == 0) {
     snprintf(host_out, kMax, "%s", g_dylib_host);
     return 0;
   }
@@ -130,6 +132,22 @@ int main() {
     n = idroid::proc::guest_env(other, env);
     check(other, count_prefix(env, n, "DYLD_INSERT_LIBRARIES=") == 0);
   }
+
+  // iOS 16 has its own build, and never gets iOS 27's; a system between them has none.
+  g_os = 16;
+  n = idroid::proc::guest_env(kAirDrop, env);
+  check("iOS 16 does not get iOS 27's adapter", count_prefix(env, n, "DYLD_INSERT_LIBRARIES=") == 0);
+  g_dylib = "/usr/libexec/idroid-airdrop16.dylib";
+  n = idroid::proc::guest_env(kAirDrop, env);
+  check("iOS 16 gets its own adapter", count_prefix(env, n, "DYLD_INSERT_LIBRARIES=") == 1 &&
+        has_env(env, n, "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-airdrop16.dylib"));
+  for (const int os : {15, 17, 27}) {
+    g_os = os;
+    n = idroid::proc::guest_env(kAirDrop, env);
+    check("another iOS does not get iOS 16's", count_prefix(env, n, "DYLD_INSERT_LIBRARIES=") == 0);
+  }
+  g_os = 27;
+  g_dylib = "/usr/libexec/idroid-airdrop.dylib";
 
   // Existing DYLD_INSERT_LIBRARIES in g_guest_env is preserved untouched.
   idroid::proc::g_guest_env[0] = kCustom;
