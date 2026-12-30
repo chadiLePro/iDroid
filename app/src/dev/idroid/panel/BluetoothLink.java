@@ -218,6 +218,7 @@ final class BluetoothLink {
         BluetoothDiscovery.Request request = discovery.request(now);
         BluetoothDiscovery.Request search = inquiry.request(now);
         BluetoothDiscovery.Request offer = offers.request(now);
+        boolean again = Gpu.cpuOnlySystem(activity) && inquiry.continues(now);
         if (!HomeReady.isSince(activity, 0)) return false;
         StructPollfd p = new StructPollfd();
         p.fd = fd;
@@ -295,13 +296,13 @@ final class BluetoothLink {
                     activity.runOnUiThread(() -> { if (!closed) reconcile.run(); });
                 }
             }
-            if (msg[0] != 'I' || !search.hasInput() || Os.poll(fds, 350) != 0) return false;
+            if (msg[0] != 'I' || !(search.hasInput() || again) || Os.poll(fds, 350) != 0) return false;
         }
         synchronized (this) {
             if (closed) return false;
             if (explicit) {
                 // A skipped inquiry consumes the tap but no radio-start slot.
-                if (!inquiry.consume(search) || classic != null) return false;
+                if (!(inquiry.consume(search) || again) || classic != null) return false;
                 classic = peer;
             } else {
                 if (le != null || !discovery.reserve(request)) return false;

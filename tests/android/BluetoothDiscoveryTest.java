@@ -75,6 +75,7 @@ public final class BluetoothDiscoveryTest {
             classic.input(i);
             check(classic.consume(classic.request(i)));  // active headset, skip radio
             check(!classic.request(i).hasInput());      // idle repeat cannot reuse the gesture
+            check(classic.continues(i) && classic.continues(i + 60_000) && !classic.continues(i + 60_001));
         }
         classic.input(4);
         check(classic.consume(classic.request(4)) && classic.tryStart(5, () -> true));

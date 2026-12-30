@@ -45,7 +45,7 @@ final class BluetoothInquiry extends BroadcastReceiver {
     private final BluetoothDiscovery.AudioPeers<BluetoothDevice> audio;
     private final Map<BluetoothDevice, Sighting> found = new HashMap<>();
     private final boolean observeAccessory;
-    private volatile boolean started, stopped, finished;
+    private volatile boolean started, listening, stopped, finished;
     private volatile int broadcasts, classic, missingRssi, forwarded;
 
     private BluetoothInquiry(FileDescriptor fd, BluetoothDiscovery.AudioPeers<BluetoothDevice> audio,
@@ -74,6 +74,48 @@ final class BluetoothInquiry extends BroadcastReceiver {
         return !adapter.isDiscovering();
     }
 
+    // Settings on Android searches with a watch or a headset connected too: iOS 16's page as well.
+    // A search that is running already is listened to and left alone.
+    private static boolean searches(Context context, BluetoothAdapter adapter) {
+        return Gpu.cpuOnlySystem(context) ? adapter.isEnabled() && !adapter.isDiscovering() : idle(context, adapter);
+    }
+
+    /** What the radio found in the last half minute, by device: iOS's next inquiry hears of it at once. */
+    private static final class Heard {
+        final byte[] packet;
+        final long time;
+        Heard(byte[] packet, long time) { this.packet = packet; this.time = time; }
+    }
+    private static final Map<BluetoothDevice, Heard> heard = new HashMap<>();
+
+    private void repeat(StructPollfd[] fds, BluetoothAdapter adapter) throws ErrnoException {
+        long now = SystemClock.elapsedRealtime();
+        Map<BluetoothDevice, byte[]> near = new HashMap<>();
+        synchronized (heard) {
+            heard.values().removeIf(h -> now - h.time > 30_000);
+            for (Map.Entry<BluetoothDevice, Heard> e : heard.entrySet()) near.put(e.getKey(), e.getValue().packet);
+        }
+        // A device connected to this phone does not answer a search, and is here all the same.
+        if (Build.VERSION.SDK_INT >= 37) {
+            for (BluetoothDevice device : adapter.getBondedDevices()) {
+                BluetoothClass cls = device.getBluetoothClass();
+                String name = device.getName();
+                if (cls == null || name == null || !device.isConnected(BluetoothDevice.TRANSPORT_BREDR)) continue;
+                try {
+                    byte[] packet = BluetoothDiscovery.accessory(
+                            MacAddress.fromString(device.getAddress()).toByteArray(), deviceClass(cls), 0, name);
+                    if (packet != null) near.put(device, packet);
+                } catch (IllegalArgumentException ignored) { }
+            }
+        }
+        for (Map.Entry<BluetoothDevice, byte[]> e : near.entrySet()) {
+            if (found.containsKey(e.getKey()) || !write(fds, e.getValue())) continue;
+            found.put(e.getKey(), null);
+            ++forwarded;
+            audio.report(e.getValue(), e.getKey(), now);
+        }
+    }
+
     static void scan(Context context, StructPollfd[] fds, BluetoothDiscovery inquiry,
                      BluetoothPairing pairing, long requested) throws ErrnoException {
         BluetoothAdapter adapter = BluetoothLink.adapter(context);
@@ -91,10 +133,13 @@ final class BluetoothInquiry extends BroadcastReceiver {
             if (cls != null && cls.getMajorDeviceClass() == BluetoothClass.Device.Major.AUDIO_VIDEO) {
                 byte[] record = BluetoothDiscovery.accessory(MacAddress.fromString(device.getAddress()).toByteArray(),
                         deviceClass(cls), 0, device.getName());
-                if (record != null && write(fds, record)) audio.route(record, SystemClock.elapsedRealtime());
+                if (record != null && write(fds, record)) {
+                    audio.route(record, SystemClock.elapsedRealtime());
+                    receiver.found.put(device, null);  // sent: the search does not send it again
+                }
             }
             if (observeAccessory) receiver.awaitAccessory(fds, adapter, pairing, requested);
-            return;
+            if (observeAccessory || !Gpu.cpuOnlySystem(context)) return;
         }
         IntentFilter filter = new IntentFilter(BluetoothDevice.ACTION_FOUND);
         filter.addAction(BluetoothDevice.ACTION_NAME_CHANGED);
@@ -108,12 +153,20 @@ final class BluetoothInquiry extends BroadcastReceiver {
         context.registerReceiver(receiver, filter, Manifest.permission.BLUETOOTH_PRIVILEGED, null,
                 Build.VERSION.SDK_INT >= 33 ? Context.RECEIVER_EXPORTED : 0);
         try {
-            if (idle(context, adapter) && !receiver.stopped && Os.poll(fds, 0) == 0)
+            boolean ios16 = Gpu.cpuOnlySystem(context);
+            if (ios16) {
+                // Not on the main thread, where the receiver runs: it hears nothing until `started`.
+                receiver.repeat(fds, adapter);
+                receiver.listening = adapter.isDiscovering();
+            }
+            if (searches(context, adapter) && !receiver.stopped && Os.poll(fds, 0) == 0)
                 receiver.started = inquiry.tryStart(SystemClock.elapsedRealtime(), adapter::startDiscovery);
             // An existing link may prevent a radio inquiry. The accessory
             // socket can still arrive, including after ACTION_ACL_CONNECTED.
             if (observeAccessory) receiver.awaitAccessory(fds, adapter, pairing, requested);
-            else if (receiver.started) Os.poll(fds, BluetoothDiscovery.SCAN_MS);
+            else if (receiver.started || receiver.listening) Os.poll(fds, BluetoothDiscovery.SCAN_MS);
+            if (ios16) Log.i("iDroidBluetooth", "iOS searched: radio=" + receiver.started + " listened="
+                    + receiver.listening + " told=" + receiver.forwarded);
         } finally {
             receiver.stopped = true;
             context.unregisterReceiver(receiver);
@@ -176,7 +229,7 @@ final class BluetoothInquiry extends BroadcastReceiver {
                     Os.shutdown(fd, OsConstants.SHUT_RDWR);
                 return;
             }
-            if (!started) return;
+            if (!started && !listening) return;
             BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
             if (device == null) return;
             Sighting seen = found.get(device);
@@ -215,7 +268,9 @@ final class BluetoothInquiry extends BroadcastReceiver {
             if (packet != null && !stopped && Os.write(fd, packet, 0, packet.length) == packet.length) {
                 found.put(device, null);
                 ++forwarded;
-                audio.report(packet, device, SystemClock.elapsedRealtime());
+                long now = SystemClock.elapsedRealtime();
+                audio.report(packet, device, now);
+                synchronized (heard) { if (heard.size() < 64) heard.put(device, new Heard(packet, now)); }
             }
         } catch (ErrnoException | IOException | RuntimeException ignored) {
             // Permission revoked, late callback or full socket. Never log the device.

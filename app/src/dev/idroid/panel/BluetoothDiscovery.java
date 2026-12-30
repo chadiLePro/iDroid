@@ -47,6 +47,7 @@ final class BluetoothDiscovery {
     // idle. Only a request following panel input can start a scan. Consume
     // that input once, even if the guest immediately changes its filters.
     private long interaction, sequence, consumed;
+    private boolean here;
     // Allow a scan in Settings followed immediately by a scan in an app.
     // Each of three slots can be used once per rolling thirty seconds.
     private final long[] available = new long[3];
@@ -55,10 +56,12 @@ final class BluetoothDiscovery {
     synchronized void input(long now) {
         interaction = now;
         ++sequence;
+        here = true;
     }
 
     synchronized void pause() {
         consumed = sequence;
+        here = false;
     }
 
     // Snapshot eligibility before waiting for a stable scan. A second tap
@@ -77,6 +80,12 @@ final class BluetoothDiscovery {
     synchronized Request request(long now) {
         boolean recent = sequence > consumed && now >= interaction && now - interaction <= 2000;
         return new Request(now, recent ? sequence : 0);
+    }
+
+    // iOS's Bluetooth page inquires again and again while it is open. The panel is still in
+    // front and was touched lately: the page's next inquiries need no tap of their own.
+    synchronized boolean continues(long now) {
+        return here && now >= interaction && now - interaction <= 60_000;
     }
 
     synchronized boolean consume(Request request) {
