@@ -178,6 +178,9 @@ func cameraCmd(args []string) error {
 		if err = patchVirtualAudio16(root, soundRoutes); err != nil {
 			fmt.Println("camera: sound routes:", err)
 		}
+		if err = patchBatteryUI16(root); err != nil {
+			fmt.Println("battery page:", err)
+		}
 		if err = os.Remove(filepath.Join(root, camera16OldModule)); err != nil && !os.IsNotExist(err) {
 			return err
 		}

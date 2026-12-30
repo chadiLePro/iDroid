@@ -1833,6 +1833,25 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
   return 0;
 }
 
+// A change to one build of one program: the words at the offsets, all of them or none.
+struct ProgramWord { uint32_t offset, original, patched; };
+template <size_t N>
+static bool patch_program(const Image& exe, const uint8_t (&uuid)[16], const ProgramWord (&words)[N],
+                          const char* name) {
+  if (memcmp(exe.uuid, uuid, sizeof uuid)) return false;
+  for (const ProgramWord& w : words)
+    if (*reinterpret_cast<const uint32_t*>(exe.mh + w.offset) != w.original) {
+      logf("ikernel: %s is not the one known at %#x", name, w.offset);
+      return false;
+    }
+  for (const ProgramWord& w : words)
+    if (!vm::write_code(exe.mh + w.offset, &w.patched, 4)) {
+      logf("ikernel: %s's code: %s", name, strerror(errno));
+      return false;
+    }
+  return true;
+}
+
 // iOS 16's bluetoothd (20G81) starts the iPhone's Bluetooth chip before it speaks HCI, whatever
 // transport it is given, and here there is none: it left, launchd started it again, and Settings
 // waited for it forever. Two of its functions answer as they do for a chip on a serial port that
@@ -1841,31 +1860,39 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
 static void free_bluetoothd_of_chip(const Image& exe) {
   static constexpr uint8_t kUuid[16] = {0x6d, 0x9e, 0x7f, 0xd6, 0xd2, 0x3b, 0x36, 0xd3,
                                         0xbd, 0x11, 0x45, 0xba, 0xca, 0x96, 0xc6, 0x41};
-  struct Word { uint32_t offset, original, patched; };
-  static constexpr Word kWords[] = {
+  static constexpr ProgramWord kWords[] = {
       {0x0ef86c, 0xD503237F, 0x52800020},  // transport encoding: mov w0, #1
       {0x0ef870, 0xA9BF7BFD, 0xD65F03C0},  //   ret
       {0x2926fc, 0xD503237F, 0xB900781F},  // runBlueTool: str wzr, [x0, #0x78] (the last result)
       {0x292700, 0xD10483FF, 0x52800000},  //   mov w0, #0
       {0x292704, 0x6D0C23E9, 0xD65F03C0},  //   ret
   };
-  if (memcmp(exe.uuid, kUuid, sizeof kUuid)) return;
-  for (const Word& w : kWords)
-    if (*reinterpret_cast<const uint32_t*>(exe.mh + w.offset) != w.original) {
-      logf("ikernel: Bluetooth: bluetoothd is not the one known at %#x", w.offset);
-      return;
-    }
-  for (const Word& w : kWords)
-    if (!vm::write_code(exe.mh + w.offset, &w.patched, 4)) {
-      logf("ikernel: Bluetooth: bluetoothd's code: %s", strerror(errno));
-      return;
-    }
-  logf("ikernel: Bluetooth: bluetoothd runs without the iPhone's chip");
+  if (patch_program(exe, kUuid, kWords, "Bluetooth: bluetoothd"))
+    logf("ikernel: Bluetooth: bluetoothd runs without the iPhone's chip");
+}
+
+// iOS 16's powerd (20G81) works out Battery Health at each request for the power sources. It calls
+// the health unknown when it lacks the capacity or the battery's identity, and also when it lacks
+// what only an iPhone's gauge and thermalmonitord tell: the cell's resistance (0x02000000), the
+// limit for it (0x20000000), and whether power-offs are counted (0x00080000). An Android phone
+// tells none of the three. They stay unknown and find no fault; a capacity that cannot be told, or
+// one below Apple's 80 %, still counts as it does on an iPhone.
+static void judge_battery_by_capacity(const Image& exe) {
+  static constexpr uint8_t kUuid[16] = {0x8b, 0x33, 0x07, 0xff, 0x0b, 0x0a, 0x3b, 0xd8,
+                                        0x82, 0x4b, 0x63, 0x42, 0x1d, 0xc8, 0xb0, 0x98};
+  static constexpr ProgramWord kWords[] = {
+      {0x02b018, 0x52A54508, 0x52A10408},  // the unknowns' mask: 0x2a280000 -> 0x08200000
+  };
+  if (patch_program(exe, kUuid, kWords, "Battery: powerd"))
+    logf("ikernel: Battery: powerd judges the battery by its capacity");
 }
 
 int map_executable(const char* guest_path, Image* out) {
   const int e = map_macho(guest_path, 2, out);
-  if (!e && identity::phone() && identity::os_major() == 16) free_bluetoothd_of_chip(*out);
+  if (!e && identity::phone() && identity::os_major() == 16) {
+    free_bluetoothd_of_chip(*out);
+    judge_battery_by_capacity(*out);
+  }
   return e;
 }
 int map_dylinker(const char* guest_path, Image* out) { return map_macho(guest_path, 7, out); }
