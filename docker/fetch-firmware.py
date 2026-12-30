@@ -20,17 +20,17 @@ CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
 
 DEVICES = {
     "iPhone14,7": {
-        "name": "iPhone 14 (iOS 27.2.1 / 24B156)",
+        "name": "iPhone 14 (iOS 16.6.1 / 20G81)",
         "url": (
-            "https://updates.cdn-apple.com/2026FallFCS/"
-            "c88fcdd7-5c0b-4f57-81f3-42fc081327fc/"
-            "iPhone14,7_27.2.1_24B156_Restore.ipsw"
+            "https://updates.cdn-apple.com/2023SummerFCS/fullrestores/042-44329/"
+            "17C4DE84-C4BB-492B-AE32-AA9D84354BB7/"
+            "iPhone14,7_16.6.1_20G81_Restore.ipsw"
         ),
         "members": {
-            "Firmware/all_flash/DeviceTree.d27ap.im4p": 51588,
-            "141-08824-252.dmg": 8965061,
-            "141-09773-235.dmg.aea": 2415919104,
-            "141-10327-223.dmg.aea": 8388608000,
+            "Firmware/all_flash/DeviceTree.d27ap.im4p": 49789,
+            "096-57613-084.dmg": 2391009,
+            "096-57564-083.dmg": 1124023445,
+            "096-57494-082.dmg": 5228526978,
         },
     },
     "Watch7,1": {
@@ -258,23 +258,27 @@ def fetch_member(url: str, out_dir: str, m: dict) -> None:
 
     print(f"[fetch] verifying CRC32 of {m['basename']}...", flush=True)
     if m["method"] == 8:
-        with open(part, "rb") as f:
-            raw = f.read()
-        try:
-            data = zlib.decompress(raw, -zlib.MAX_WBITS)
-        except zlib.error as e:
-            # A complete .part skips the download on restart, so a bad stream would fail forever.
-            os.remove(part)
-            raise RuntimeError(f"{m['basename']}: failed to inflate: {e}") from e
-        if len(data) != m["usize"] or (zlib.crc32(data) & 0xFFFFFFFF) != m["crc"]:
-            os.remove(part)
-            raise RuntimeError(f"{m['basename']}: CRC/size mismatch after inflate")
-        # A restart resumes .part at a compressed byte offset. Keep it intact
-        # until the inflated member has been written and published.
+        # A restart resumes .part at a compressed byte offset. Keep it intact until the
+        # inflated member (iOS 16's OS cryptex: 2.9 GB, never whole in memory) is written.
         with tempfile.TemporaryDirectory(dir=out_dir) as stage:
             inflated = os.path.join(stage, m["basename"])
-            with open(inflated, "wb") as f:
-                f.write(data)
+            crc, size, z = 0, 0, zlib.decompressobj(-zlib.MAX_WBITS)
+            try:
+                with open(part, "rb") as src, open(inflated, "wb") as f:
+                    while raw := src.read(4 << 20):
+                        data = z.decompress(raw)
+                        crc, size = zlib.crc32(data, crc), size + len(data)
+                        f.write(data)
+                    data = z.flush()
+                    crc, size = zlib.crc32(data, crc), size + len(data)
+                    f.write(data)
+            except zlib.error as e:
+                # A complete .part skips the download on restart, so a bad stream would fail forever.
+                os.remove(part)
+                raise RuntimeError(f"{m['basename']}: failed to inflate: {e}") from e
+            if not z.eof or size != m["usize"] or (crc & 0xFFFFFFFF) != m["crc"]:
+                os.remove(part)
+                raise RuntimeError(f"{m['basename']}: CRC/size mismatch after inflate")
             os.replace(inflated, whole)
         os.remove(part)
     else:

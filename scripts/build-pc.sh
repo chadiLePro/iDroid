@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# iDroidPC.exe (tools/pc): scripts/build-pc.sh KERNEL BUSYBOX FWPREP_ARM64 [OUT]
+#   KERNEL        an arm64 Linux Image (Ubuntu's linux-image-unsigned-*-generic) with virtio,
+#                 ext4 and the pl011 console built in
+#   BUSYBOX       a static arm64 busybox (Ubuntu's busybox-static)
+#   FWPREP_ARM64  tools/fwprep built static for arm64 Linux
+# after scripts/build.sh (build/android/ikernel, static) and scripts/build-fwprep.sh host.
+set -e
+cd "$(dirname "$0")/.."
+W=build/pc; OUT="${4:-$W/iDroidPC.exe}"; rm -rf $W; mkdir -p $W/root/bin $W/root/ctl $W/root/etc $W/root/proc $W/root/sys $W/root/dev $W/root/tmp $W/payload
+cp tools/pc/vm/init $W/root/init; cp "$2" $W/root/bin/busybox; cp "$3" $W/root/ctl/fwprep; cp build/android/ikernel $W/root/ctl/ikernel
+[ -z "$STRIP" ] || "$STRIP" $W/root/ctl/ikernel
+printf 'u10234:x:10234:10234::/:/bin/sh\nroot:x:0:0::/:/bin/sh\n' > $W/root/etc/passwd
+printf 'u10234:x:10234:\nroot:x:0:\n' > $W/root/etc/group
+chmod 755 $W/root/init $W/root/bin/busybox $W/root/ctl/*
+(cd $W/root && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 2>/dev/null | gzip -9n) > $W/payload/initrd.gz
+gzip -9nc "$1" > $W/payload/Image.gz
+cp tools/pc/wsl/* docker/fetch-firmware.py docker/web-panel.py LICENSE $W/payload/; cp build/host/fwprep $W/payload/fwprep
+cp tools/pc/NOTICES.txt $W/payload/
+sed -i 's/iDroid (Docker)/iOS 16/' $W/payload/web-panel.py
+tar -C $W/payload --owner=0 --group=0 --sort=name --mtime=@0 -czf tools/pc/payload.tar.gz .
+(cd tools/pc && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$OLDPWD/$OUT" .)
+ls -la "$OUT"

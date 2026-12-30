@@ -1,0 +1,5 @@
+iDroid for PC: GPL-3.0-or-later (LICENSE). Source: https://github.com/chadiLePro/iDroid
+Linux 6.8.0-163-generic (GPL-2.0) and BusyBox 1.36.1 (GPL-2.0), unmodified from Ubuntu 24.04.
+  Source: https://launchpad.net/ubuntu/+source/linux/6.8.0-163.163 and
+          https://launchpad.net/ubuntu/+source/busybox/1:1.36.1-6ubuntu3
+No Apple software is included: iOS is downloaded from Apple's servers.

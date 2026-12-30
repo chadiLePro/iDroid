@@ -1,0 +1,33 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The small arm64 Linux that iDroid runs in on a PC: /w is the disk with iOS (/w/root) and,
+# beside it, what ikernel keeps of its own (the keychain's key among it: it has to last).
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+mkdir -p /dev/pts /dev/shm /w; mount -t devpts pts /dev/pts
+mount -t tmpfs tmp /tmp; mount -t tmpfs shm /dev/shm; chmod 1777 /tmp /dev/shm
+arg() { sed -n "s/.*\b$1=\([^ ]*\).*/\1/p" /proc/cmdline; }
+date -s "@$(arg now)" > /dev/null
+ip link set lo up; ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; ip route add default via 10.0.2.2
+sysctl -w vm.overcommit_memory=1 vm.max_map_count=1000000 > /dev/null
+echo 0 > /sys/block/vda/queue/rotational
+if ! mount -t ext4 -o noatime,commit=15 /dev/vda /w; then echo "PC: ERROR the iOS disk cannot be opened"; poweroff -f; fi
+if [ -d /w/Applications ]; then mkdir -p /w/root; for f in /w/* /w/.[!.]*; do case $f in */root|*/lost+found) ;; *) mv "$f" /w/root/;; esac; done; fi
+chown 10234 /w /w/root
+finish() {
+  echo "PC: closing iOS"; killall -9 ikernel; sleep 1; cd /; sync; umount /w || mount -o remount,ro /w; echo "PC: closed"; poweroff -f
+}
+(while read -r c; do [ "$c" = stop ] && finish; done < /dev/hvc0) &
+[ -n "$(arg debug)" ] && telnetd -p 2323 -l /bin/sh
+export HOME=/w TMPDIR=/tmp/s IDROID_PANEL_BIND=0.0.0.0; mkdir -p /tmp/s; chown 10234 /tmp/s
+echo "PC: preparing"
+su -p u10234 -c "/ctl/fwprep job -root /w/root; /ctl/fwprep data -root /w/root -ikernel /ctl/ikernel -island-fill keep" > /w/prepare.log 2>&1
+[ -f /w/disks/disk0s1 ] || { echo "PC: ERROR preparing iOS:"; tail -5 /w/prepare.log; finish; }
+[ -f /w/boot.log ] && mv /w/boot.log /w/boot.previous.log
+su -p u10234 -c "ulimit -n 65536; cd /w; exec setsid /ctl/ikernel --root /w/root --panel-port 27042 --refresh $(arg hz) --system-env CA_DISABLE_DETACHED=1 /sbin/launchd" > /w/boot.log 2>&1 &
+echo "PC: starting iOS"
+while sleep 15; do
+  pidof ikernel > /dev/null || { echo "PC: ERROR iOS ended:"; tail -5 /w/boot.log; finish; }
+  echo "PC: up $(cut -d. -f1 /proc/uptime) s, $(ps | grep -c '[i]kernel') services, $(grep -ac 'Setting NSExtensionVersion\|Generating identifiers' /w/boot.log) apps registered"
+done

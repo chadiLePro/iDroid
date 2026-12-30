@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Stands for ikernel while fwprep makes the root on a PC, which cannot run iOS's newfs_apfs:
+# an empty disk with only the mark fwprep looks for. setup.sh removes it, and the emulated
+# phone formats the real one at its first start.
+while [ $# -gt 0 ]; do [ "$1" = --root ] && root=$2; shift; done
+printf NXSB | dd of="$(dirname "$root")/disks/disk0s1" bs=1 seek=32 conv=notrunc status=none
