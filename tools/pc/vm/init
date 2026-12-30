@@ -26,6 +26,10 @@ finish() {
 for p in /sys/class/virtio-ports/*; do
   [ "$(cat $p/name 2> /dev/null)" = panel ] && setsid /ctl/panelport /dev/${p##*/} 27042 &
 done
+# The mouse and the keyboard of a window on the PC's own GPU (panelinput.c).
+if grep -qi 0x1052 /sys/bus/pci/devices/*/device && [ -x /ctl/panelinput ]; then
+  insmod /ctl/virtio_input.ko; sleep 1; setsid /ctl/panelinput 27042 > /w/panelinput.log 2>&1 &
+fi
 export HOME=/w TMPDIR=/tmp/s; mkdir -p /tmp/s; chown 10234 /tmp/s
 echo "PC: preparing"
 su -p u10234 -c "/ctl/fwprep job -root /w/root; /ctl/fwprep data -root /w/root -ikernel /ctl/ikernel -island-fill keep -emulated" > /w/prepare.log 2>&1
@@ -42,7 +46,7 @@ if grep -qi 0x5247 /sys/bus/pci/devices/*/device && [ -x /ctl/gpu-host ]; then
     rm -rf $e/reims-graphics.bundle; cp -r /ctl/reims-graphics.bundle $e/; chown -R 10234 $e/reims-graphics.bundle
   fi
   # shellcheck disable=SC2046
-  setsid /ctl/gpu-host $(arg gpuhost | tr , ' ') @idroid-gpu > /w/gpu-host.log 2>&1 &
+  setsid /ctl/gpu-host --display window $(arg gpuhost | tr , ' ') @idroid-gpu > /w/gpu-host.log 2>&1 &
   for i in $(seq 60); do grep -q 'listening on' /w/gpu-host.log && gpu="--gpu @idroid-gpu --gpu-not cameracaptured" && break; pidof gpu-host > /dev/null || break; sleep 1; done
   if [ -n "$gpu" ]; then echo "PC: the GPU draws"; else echo "PC: the GPU did not start, the CPU draws:"; tail -3 /w/gpu-host.log; fi
 fi
