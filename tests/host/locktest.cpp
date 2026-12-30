@@ -774,6 +774,21 @@ int main() {
         printf("swap_pressure_policy(severe 12GB): FAILED\n");
         failures++;
       }
+      // A Galaxy S25 FE: 4 GB of swap, always nearly full. The levels at which its log showed
+      // services ended with 1.3 to 1.9 GB free, and those where memory is low.
+      for (long avail : {1983000L, 1700000L, 1610000L, 1500000L, 1395000L}) {
+        const auto p = proc::swap_pressure_policy(7377332, avail, 4194300, 651360, 0, false, 150);
+        if (p.shed_idle_daemons || p.elevated_pressure) {
+          printf("swap_pressure_policy(small swap, %ld kB free): FAILED\n", avail);
+          failures++;
+        }
+      }
+      if (!proc::swap_pressure_policy(7377332, 1300000, 4194300, 651360, 0, false, 150).shed_idle_daemons ||
+          !proc::swap_pressure_policy(7377332, 1500000, 4194300, 651360, 0, false, 170).shed_idle_daemons ||
+          !proc::swap_pressure_policy(7377332, 1983000, 4194300, 651360, 35 * kSec, false, 150).shed_idle_daemons) {
+        printf("swap_pressure_policy(small swap, low or hidden): FAILED\n");
+        failures++;
+      }
       // Scaling across RAM tiers: 6 GB (5.7M kB, <= 6.5 GiB low-RAM policy) vs 8 GB (7.8M kB,
       // ram_gb=7) vs 16 GB (15.5M kB, ram_gb=15).
       const auto fg6 = proc::swap_pressure_policy(5700000, 1500000, 6000000, 3000000, 0, false, 120);

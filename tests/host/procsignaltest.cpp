@@ -21,6 +21,7 @@ bool guest_signal_is_caught(int) { return false; }
 bool guest_signal_for_host(int dsig) { return dsig != 11; }
 namespace identity {
 bool mac() { return g_mac; }
+bool phone() { return true; }
 int os_major() { return 27; }
 }  // namespace identity
 }  // namespace idroid

@@ -66,6 +66,7 @@
 #include "sysv_sem.h"
 #include "sysv_shm.h"
 #include "threads.h"
+#include "vitals.h"
 #include "vm.h"
 
 namespace idroid {
@@ -2477,7 +2478,12 @@ SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_
   // guest process count (> 140 in foreground / > 110 in background; > 95 / > 75 on <= 6.5 GiB
   // phones) before shedding idle daemons on system-wide swap alone, so another Android app's
   // zram usage never triggers daemon shedding during a clean iOS boot.
+  // A phone whose swap is itself small (a Galaxy S25 FE: 4 GB beside 7.4 GB of memory) has it
+  // nearly full whatever runs, so its use says little there: services were ended at 1.6 GB free,
+  // and half of them started again. Free memory decides, just above the low-memory level.
+  const bool small_swap = !low_ram && !is_mac && swap_total_kb * 100 / total_kb <= 60;
   const bool fg_daemon_pressure =
+      small_swap ? (swap_used_pct >= 45 && (pct < 18 || (pct < 22 && live_procs > 160))) :
       low_ram ? (swap_used_pct >= 30 && (pct < 25 || (pct < 32 && live_procs > 95)))
               : (swap_used_pct >= 45 && (pct < 22 || (pct < 28 && live_procs > 140)));
   const bool bg_daemon_pressure =
@@ -2930,6 +2936,24 @@ void shed_under_pressure() {
       if (pct >= levels.ondemand_pct && pct < 35 && is_early_shed_appex(p.path)) ++early_appex;
     }
   }
+  static vitals::Meter meter;
+  static int ended_for_memory = 0;
+  if (meter.due(now)) {
+    std::vector<vitals::Process> live;
+    live.reserve(live_procs);
+    {
+      shm::Hold h(g->lock);
+      for (const auto& p : g->procs) {
+        if (!p.used || p.exited || p.host_pid <= 0) continue;
+        const char* slash = strrchr(p.path, '/');
+        live.push_back({p.host_pid, 0, slash ? slash + 1 : p.path});
+      }
+    }
+    for (auto& p : live) p.ticks = std::max<int64_t>(vitals::read_ticks(p.host), 0);
+    const std::string line = meter.look(now, uptime_ns, {avail_kb, total_kb, swap_total_kb - swap_free_kb, swap_total_kb},
+                                        ended_for_memory, std::move(live), sysconf(_SC_CLK_TCK));
+    if (!line.empty()) logf("ikernel: %s", line.c_str());
+  }
   SwapPressurePolicy sp = past_boot_grace
                               ? swap_pressure_policy(total_kb, avail_kb, swap_total_kb, swap_free_kb,
                                                      hidden_for, is_mac, live_procs)
@@ -3043,6 +3067,7 @@ void shed_under_pressure() {
   int32_t killed_pids[64];
   int nkilled_pids = 0;
   auto record_killed = [&](int32_t pid) {
+    ++ended_for_memory;
     if (nkilled_pids < 64) killed_pids[nkilled_pids++] = pid;
   };
   auto was_killed = [&](int32_t pid) {
@@ -3149,6 +3174,7 @@ void shed_under_pressure() {
         continue;
       }
       ++idle_killed;
+      ++ended_for_memory;
       idle_history.reaped(idle_cands[i].path, now);
       history.shed(idle_cands[i].path, now);
       logf("ikernel: jetsam: pid %d (%s, host %d) idle-exit after %lld s %s",

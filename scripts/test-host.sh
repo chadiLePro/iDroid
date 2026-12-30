@@ -174,6 +174,7 @@ HOST_TESTS="
   semopentest
   freadlinktest
   displayrefreshtest
+  vitalstest
   vsyncclocktest
   displaygatetest
   displayeventstest
@@ -374,6 +375,7 @@ if [ -x "$CXX" ]; then
   link_test akstest        tests/host/akstest.cpp
   link_test akscryptotest  tests/host/akscryptotest.cpp
   link_test acmtest        tests/host/acmtest.cpp
+  link_test vitalstest     tests/host/vitalstest.cpp
   link_test passcodetest   tests/host/passcodetest.cpp
   link_test amfitest       tests/host/amfitest.cpp "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
   link_test commpagetest   tests/host/commpagetest.cpp "$OBJ/commpage.o" "$OBJ/counter.o"
