@@ -14,7 +14,7 @@ struct objc_class { Class isa; const char* name; struct objc_method methods[8]; 
 struct objc_object { Class isa; const char* text; id a, b; int flag; id keys[4], values[4]; int count; };
 
 static int failures, dials, originals, done_a, done_b, done_calls, refuse;
-static char dialed[80];
+static char dialed[80], reported[3];
 
 static void check(int ok, const char* what) {
   printf("%s: %s\n", what, ok ? "ok" : "FAILED");
@@ -23,6 +23,10 @@ static void check(int ok, const char* what) {
 
 int sysctlbyname(const char* name, void* old, unsigned long* size, void* value, unsigned long n) {
   if (strcmp(name, "net.idroid.dial") || old || size || n >= sizeof dialed) abort();
+  if (n == 2 && (*(char*)value == 'H' || *(char*)value == 'F')) {
+    memcpy(reported, value, 2);
+    return 0;
+  }
   if (refuse) return -1;
   ++dials;
   memcpy(dialed, value, n);
@@ -103,10 +107,21 @@ static void original_request(id o, SEL s, id r) { original_open(o, s, r); }
 CLASS(ICSApplicationDelegate, M("openDialRequest:", original_request), M("application:openURL:options:", original_app));
 static struct objc_class ICSApplicationDelegateMeta;
 
+static void original_press(id o, SEL s, id x) { original_open(o, s, x); }
+static void original_perform(id o, SEL s, id p, Bool8 v, id x) { (void)p, (void)v; original_open(o, s, x); }
+CLASS(DialerController, M("_callButtonPressed:", original_press), M("dialerView", first),
+      M("performCallActionForCallProvider:video:senderIdentity:", original_perform));
+CLASS(DialerView, M("lcdView", first));
+CLASS(LcdView, M("text", first));
+CLASS(PHRecentsController, M("performDialRequestForRecentCall:", original_press));
+CLASS(CHRecentCall, M("serviceProvider", first), M("callerId", second));
+static struct objc_class DialerControllerMeta, DialerViewMeta, LcdViewMeta, PHRecentsControllerMeta, CHRecentCallMeta;
+
 static int in_call;
 Class objc_getClass(const char* n) {
   Class all[] = {&NSString, &NSMutableDictionary, &TUCallProviderManager, &TUDialRequest, &TUCallCenter,
-                 &TUCallCapabilities, in_call ? &ICSApplicationDelegate : &UIApplication};
+                 &TUCallCapabilities, in_call ? &ICSApplicationDelegate : &UIApplication,
+                 in_call ? &UIApplication : &DialerController, in_call ? &UIApplication : &PHRecentsController};
   for (unsigned i = 0; i < sizeof all / sizeof *all; ++i) if (!strcmp(all[i]->name, n)) return all[i];
   return 0;
 }
@@ -173,6 +188,36 @@ int main(void) {
   SEND(Two, app, "openURL:withCompletionHandler:", url("tel:123"), DONE);
   check(originals == 1 && !done_calls, "iOS's own way where Android is not asked");
   refuse = 0;
+
+  check(!strcmp(reported, "H?"), "the Phone app's hooks are reported");
+  id keypad = new(&DialerController), lcd = new(&LcdView), recents = new(&PHRecentsController), recent = new(&CHRecentCall);
+  (keypad->a = new(&DialerView))->a = lcd;
+  reset();
+  SEND(void (*)(id, SEL, id), keypad, "_callButtonPressed:", 0);
+  check(!dials && originals == 1, "an empty keypad brings back the last number");
+  lcd->a = string("0470 12 34 56");
+  reset();
+  SEND(void (*)(id, SEL, id), keypad, "_callButtonPressed:", 0);
+  check(dials == 1 && !originals && !strcmp(dialed, "0470123456"), "the keypad's green button, with no line known");
+  typedef void (*Perform)(id, SEL, id, Bool8, id);
+  reset();
+  SEND(Perform, keypad, "performCallActionForCallProvider:video:senderIdentity:", 0, 0, 0);
+  check(dials == 1 && !originals, "its menu");
+  SEND(Perform, keypad, "performCallActionForCallProvider:video:senderIdentity:", provider(0), 1, 0);
+  check(dials == 1 && originals == 1, "FaceTime from the keypad is left alone");
+  reset();
+  refuse = 1;
+  SEND(void (*)(id, SEL, id), keypad, "_callButtonPressed:", 0);
+  refuse = 0;
+  check(originals == 1 && !strcmp(reported, "F0"), "a number that does not get out is reported");
+  recent->a = string("com.apple.Telephony");
+  recent->b = string("+32 2 123");
+  reset();
+  SEND(void (*)(id, SEL, id), recents, "performDialRequestForRecentCall:", recent);
+  check(dials == 1 && !originals && !strcmp(dialed, "+322123"), "a recent call");
+  recent->a = string("com.apple.FaceTime");
+  SEND(void (*)(id, SEL, id), recents, "performDialRequestForRecentCall:", recent);
+  check(dials == 1 && originals == 1, "a recent FaceTime call is left alone");
 
   in_call = 1;
   install();

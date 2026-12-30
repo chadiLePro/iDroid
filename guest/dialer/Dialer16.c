@@ -69,6 +69,13 @@ static int dial(const char* written) {
   return n && sysctlbyname("net.idroid.dial", 0, 0, number, n) == 0;
 }
 
+// For ikernel's log: which of the Phone app's buttons are in hand ('H'), or that a number did not
+// get out ('F'). Never the number.
+static void report(char what, int bits) {
+  const char record[2] = {what, (char)('0' + bits)};
+  sysctlbyname("net.idroid.dial", 0, 0, (void*)record, sizeof record);
+}
+
 static int dial_url(id url) {
   const char* s = text(get(url, "absoluteString"));
   static const char kSchemes[3][20] = {"tel:", "telprompt:", "telemergencycall:"};
@@ -162,6 +169,37 @@ static void opened_request(id self, SEL sel, id request) {
   if (!dial_request(request)) open_request(self, sel, request);
 }
 
+// The Phone app's own buttons, before anything asks callservicesd whether the line can call.
+static int is_text(id string, const char* wanted) {
+  const char* s = text(string);
+  while (s && *s && *s == *wanted) ++s, ++wanted;
+  return s && !*s && !*wanted;
+}
+
+static int dial_typed(id controller) {
+  const char* typed = text(get(get(get(controller, "dialerView"), "lcdView"), "text"));
+  if (!typed || !*typed) return 0;  // the button brings back the last number
+  if (dial(typed)) return 1;
+  report('F', 0);
+  return 0;
+}
+
+static void (*call_pressed)(id, SEL, id);
+static void pressed_call(id self, SEL sel, id sender) {
+  if (!dial_typed(self)) call_pressed(self, sel, sender);
+}
+
+static void (*perform_call)(id, SEL, id, Bool8, id);
+static void performed_call(id self, SEL sel, id provider, Bool8 video, id identity) {
+  if ((provider && !is_telephony(provider)) || !dial_typed(self)) perform_call(self, sel, provider, video, identity);
+}
+
+static void (*recent_call)(id, SEL, id);
+static void called_recent(id self, SEL sel, id call) {
+  if (!is_text(get(call, "serviceProvider"), "com.apple.Telephony") || !dial(text(get(call, "callerId"))))
+    recent_call(self, sel, call);
+}
+
 static IMP replace(id of, const char* name, IMP with) {
   Method m = of ? class_getInstanceMethod((Class)of, sel_registerName(name)) : 0;
   return m ? method_setImplementation(m, with) : 0;
@@ -170,7 +208,14 @@ static id class_of(const char* name) { return (id)objc_getClass(name); }
 static id meta_of(const char* name) { return class_of(name) ? (id)object_getClass(class_of(name)) : 0; }
 
 __attribute__((constructor)) static void install(void) {
-  if (!class_of("TUCallCenter") || !class_of("TUDialRequest")) return;
+  id keypad = class_of("DialerController"), recents = class_of("PHRecentsController");
+  call_pressed = (void (*)(id, SEL, id))replace(keypad, "_callButtonPressed:", (IMP)pressed_call);
+  perform_call = (void (*)(id, SEL, id, Bool8, id))replace(
+      keypad, "performCallActionForCallProvider:video:senderIdentity:", (IMP)performed_call);
+  recent_call = (void (*)(id, SEL, id))replace(recents, "performDialRequestForRecentCall:", (IMP)called_recent);
+  const int telephony = class_of("TUCallCenter") && class_of("TUDialRequest");
+  report('H', (call_pressed != 0) | (perform_call != 0) << 1 | (recent_call != 0) << 2 | telephony << 3);
+  if (!telephony) return;
   providers = (id (*)(id, SEL))replace(class_of("TUCallProviderManager"), "providersByIdentifier", (IMP)with_telephony);
   launch_app = (void (*)(id, SEL, id, id))replace(class_of("TUCallCenter"), "launchAppForDialRequest:completion:",
                                                   (IMP)launched_app);

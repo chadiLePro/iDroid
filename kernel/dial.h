@@ -22,6 +22,12 @@ inline From from(std::string_view exe) {
   return From::kNone;
 }
 
+// What the library says of itself, for the log: 'H' with the hooks it has, or 'F'. -1: a number.
+inline int report(const char* s, size_t n) {
+  if (n != 2 || (s[0] != 'H' && s[0] != 'F') || s[1] < '0' || s[1] > '0' + 15) return -1;
+  return s[1] - '0';
+}
+
 // A code such as *21# changes the line's settings, so it is not taken from a link, as in iOS.
 inline bool valid(const char* s, size_t n, From f) {
   if (f == From::kNone || !n || n >= kNumber) return false;

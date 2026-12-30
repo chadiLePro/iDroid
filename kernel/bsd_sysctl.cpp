@@ -594,6 +594,11 @@ Sys dial_number(const uint64_t* a) {
   if (from == dial::From::kNone) return Sys::fail(d::EPERM_);
   if (!a[4] || !a[5] || a[5] >= sizeof number) return Sys::fail(d::EINVAL_);
   if (!copy_in(number, a[4], a[5])) return Sys::fail(d::EFAULT_);
+  if (const int hooks = dial::report(number, a[5]); hooks >= 0) {
+    if (number[0] == 'H') logf("ikernel: calls: pid %d has the library (%x)", proc::self_pid(), hooks);
+    else logf("ikernel: calls: a number did not leave the Phone app");
+    return Sys::ok();
+  }
   const bool valid = dial::valid(number, a[5], from), sent = valid && wifi::ask_dial(number, a[5]);
   wifi::wipe(number, sizeof number);
   logf("ikernel: a number for Android's dialer: %s", sent ? "sent" : valid ? "no app" : "refused");

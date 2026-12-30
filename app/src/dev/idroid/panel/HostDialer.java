@@ -45,13 +45,17 @@ final class HostDialer {
         long now = SystemClock.elapsedRealtime();
         if (number.equals(last) && now - lastTime < AGAIN_MS) return;  // one tap can ask twice
         MainActivity panel = MainActivity.shown();
-        if (panel == null || !panel.onScreen() || panel.isFinishing()) return;
+        if (panel == null || !panel.onScreen() || panel.isFinishing()) {
+            Log.w("iDroid", "a call from iOS, with iDroid not in front");
+            return;
+        }
         last = number;
         lastTime = now;
         // A pinned screen lets nothing else open. It is pinned again when iDroid is back in front.
         panel.unpinIfPinned();
         try {
             panel.startActivity(new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)));
+            Log.i("iDroid", "a call from iOS: asked for Android's dialer");
         } catch (RuntimeException e) {  // a tablet without a dialer
             Log.w("iDroid", "no dialer: " + e.getClass().getSimpleName());
         }

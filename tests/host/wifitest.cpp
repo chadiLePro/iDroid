@@ -1679,6 +1679,9 @@ void test_cellular_settings() {
 // The user picks another network in the guest's Settings.
 void test_dial() {
   const auto valid = [](const char* s, dial::From f) { return dial::valid(s, strlen(s), f); };
+  check(dial::report("H?", 2) == 15 && dial::report("F0", 2) == 0 && dial::report("12", 2) < 0 &&
+            dial::report("H", 1) < 0 && dial::report("H12", 3) < 0 && !valid("H?", dial::From::kUser),
+        "what the library says of itself is no number");
   check(dial::from("/Applications/MobilePhone.app/MobilePhone") == dial::From::kUser &&
             dial::from("/private/var/containers/Bundle/Application/A/Contacts.app/Contacts") == dial::From::kUser &&
             dial::from("/Applications/InCallService.app/InCallService") == dial::From::kLink &&
