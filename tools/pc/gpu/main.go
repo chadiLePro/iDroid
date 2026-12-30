@@ -204,7 +204,7 @@ func (v *machine) start(memory int, wake bool) error {
 	if wake {
 		rate = 1
 	}
-	args := []string{"-M", fmt.Sprintf("virt,clock-divisor=%d", rate), "-cpu", "max,pauth-impdef=on,sve=off,sme=off,cntfrq=24000000",
+	args := []string{"-M", fmt.Sprintf("virt,clock-divisor=%d", rate), "-cpu", "max,pauth-null=on,sve=off,sme=off,cntfrq=24000000",
 		"-accel", "tcg,thread=multi,tb-size=1024", "-smp", fmt.Sprint(cpus), "-m", fmt.Sprint(memory),
 		"-name", "iOS 16", "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
 		"-chardev", "pipe,id=m,path=" + mon, "-chardev", "pipe,id=c,path=" + ctl, "-mon", "chardev=m,mode=control", "-kernel", "Image.gz", "-initrd", "initrd.gz",

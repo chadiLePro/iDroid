@@ -37,7 +37,7 @@ machine() {
   rm -f ctl.sock qmp.sock console.log; touch console.log
   tail -n +1 -F console.log 2> /dev/null > >(grep --line-buffered '^PC: ') &
   told=$!
-  "$qemu" -M virt -cpu "${IDROID_CPU:-max,pauth-impdef=on,sve=off,sme=off,cntfrq=24000000}" -accel tcg,thread=multi,tb-size=1024 -smp "$cpus" -m "$mem" \
+  "$qemu" -M virt -cpu "${IDROID_CPU:-max,pauth-null=on,sve=off,sme=off,cntfrq=24000000}" -accel tcg,thread=multi,tb-size=1024 -smp "$cpus" -m "$mem" \
     -display none -qmp unix:qmp.sock,server=on,wait=off -serial file:console.log -no-reboot -kernel Image.gz -initrd initrd.gz \
     -append "console=ttyAMA0 quiet mitigations=off panic=1 now=$(date +%s) hz=60 battery=$battery ${IDROID_ARGS:-}" \
     -drive file=ios.img,format=raw,if=none,id=a,cache=writeback,discard=unmap -device virtio-blk-pci,drive=a \
