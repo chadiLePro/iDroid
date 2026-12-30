@@ -305,8 +305,9 @@ int clone(const int8_t* list, int32_t count, int32_t depth, int* error) {
   uint32_t types = 0;
   for (int i = 0; i < count && i < kTypes; ++i)
     if (list[i] == 1) types |= 1u << i;
-  // On iOS a watcher is as idle as before: what its fseventsd does with events is untried.
-  if (!d::g_macos_ssv) types = 0;
+  // On iOS a watcher is as idle as before: what its fseventsd does with events is untried. On
+  // iOS 16 it hears of the Files app's own storage alone (EventFile), which Files shows live.
+  if (!d::g_macos_ssv && !d::g_phone_document_ids) types = 0;
 
   // No fork while the descriptor is half made: the child would keep the watcher alive.
   Hold guard(trap::g_open_lock);

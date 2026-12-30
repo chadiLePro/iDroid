@@ -14,6 +14,7 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdint>
@@ -23,6 +24,7 @@
 #include <string>
 
 #include "../../kernel/darwin.h"
+#include "../../kernel/fsevents.h"
 #include "../../kernel/path.h"
 #include "../../kernel/proc.h"
 #include "../../kernel/sandbox.h"
@@ -62,6 +64,18 @@ bool copy_out(uint64_t dst, const void* src, size_t n) {
 int clone_tree(char (&src)[path::kMax], char (&dst)[path::kMax], bool own);
 int clone_tree(char (&src)[path::kMax], char (&dst)[path::kMax], bool own, bool copy_acl);
 }  // namespace idroid::trap
+
+// What bsd_fs.cpp tells of, without a watcher.
+namespace idroid::fsevents {
+static std::atomic<uint32_t> all{~0u};
+std::atomic<uint32_t>* g_wanted = nullptr;
+static int posts;
+static int32_t last;
+static std::string last_from, last_to;
+void post(int32_t type, int32_t, uint64_t, const File& from, const File* to) {
+  ++posts, last = type, last_from = from.path, last_to = to ? to->path : "";
+}
+}  // namespace idroid::fsevents
 
 using namespace idroid;
 using namespace idroid::trap;
@@ -251,6 +265,32 @@ static bool parse_dir_stats(const uint8_t resp[272], DirStatsResp* r) {
   memcpy(&r->clones, resp + 0x48, 8);
   memcpy(&r->purgeable, resp + 0x50, 8);
   return true;
+}
+
+// iOS 16: file system events for the Files app's own storage, and for nothing else.
+static void test_files_storage(const std::string& app) {
+  namespace f = fsevents;
+  const bool mac = darwin::g_macos_ssv, phone = darwin::g_phone_document_ids;
+  darwin::g_macos_ssv = false, darwin::g_phone_document_ids = true;
+  f::g_wanted = &f::all;
+  const std::string in = app + "/File Provider Storage", guest = "/private/var/app/File Provider Storage";
+  check(!mkdir(in.c_str(), 0755) && write_file(in + "/a", 1) && write_file(app + "/a", 1) &&
+            write_file(app + "/File Provider Storage2", 1), "prepare Files' storage");
+  f::posts = 0;
+  event_created((app + "/a").c_str());
+  event_created((app + "/File Provider Storage2").c_str());
+  EventFile(f::kDelete, (app + "/a").c_str()).post();
+  check(f::posts == 0, "iOS 16: no event outside Files' storage");
+  event_created((in + "/a").c_str());
+  check(f::posts == 1 && f::last == f::kCreateFile && f::last_from == guest + "/a", "iOS 16: a new file in Files' storage");
+  event_created(in.c_str());
+  check(f::posts == 2 && f::last == f::kCreateDir, "iOS 16: a new folder there");
+  const EventFile from(f::kRename, (app + "/a").c_str(), true), to(f::kRename, (in + "/b").c_str(), true);
+  from.post(&to);
+  check(f::posts == 3 && f::last_from == "/private/var/app/a" && f::last_to == guest + "/b",
+        "iOS 16: a file moved into it, from where and to where");
+  f::g_wanted = nullptr;
+  darwin::g_macos_ssv = mac, darwin::g_phone_document_ids = phone;
 }
 
 int main() {
@@ -516,6 +556,7 @@ int main() {
   }
 
   test_phone_documents();
+  test_files_storage(app);
 
   std::string rm = std::string("rm -rf ") + root;
   if (system(rm.c_str()) != 0) {}

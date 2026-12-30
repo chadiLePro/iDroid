@@ -269,7 +269,8 @@ struct EventFile {
   int32_t type;
   bool known = false;
   fsevents::File file;
-  EventFile(int32_t event, const char* host);
+  // anywhere: also outside the one folder of iOS 16 that has events (Files' own storage).
+  EventFile(int32_t event, const char* host, bool anywhere = false);
   void post(const EventFile* to = nullptr) const;  // to: a rename's destination, before it
 };
 // After a file or directory was made at host.

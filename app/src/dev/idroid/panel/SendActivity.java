@@ -62,13 +62,14 @@ public final class SendActivity extends Activity {
         Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
             File dir = new File(storage, getString(R.string.send_folder));
-            dir.mkdirs();
+            boolean made = dir.mkdirs();
             IosFiles.shared(dir);
+            if (made) IosFiles.told(this, device, dir);
             File parts = new File(device.home(this), PARTS);
             parts.mkdirs();
             discardParts(parts);
             int done = 0;
-            for (Uri u : files) if (copy(u, parts, dir)) done++;
+            for (Uri u : files) if (copy(u, device, parts, dir)) done++;
             int n = done;
             main.post(() -> {
                 Toast.makeText(this, getResources().getQuantityString(R.plurals.send_files_done, n, n, files.size()),
@@ -78,7 +79,7 @@ public final class SendActivity extends Activity {
         }, "send").start();
     }
 
-    private boolean copy(Uri u, File parts, File dir) {
+    private boolean copy(Uri u, Device device, File parts, File dir) {
         String name = Installer.displayName(this, u);
         if (name == null || name.isEmpty()) name = u.getLastPathSegment();
         if (name == null || name.isEmpty()) name = "file";
@@ -87,7 +88,7 @@ public final class SendActivity extends Activity {
         try {
             InputStream in = getContentResolver().openInputStream(u);
             if (in == null) throw new IOException("no stream");
-            receive(in, parts, dir, name);
+            IosFiles.told(this, device, receive(in, parts, dir, name));
             return true;
         } catch (IOException | SecurityException e) {
             return false;

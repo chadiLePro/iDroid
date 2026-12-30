@@ -42,7 +42,7 @@ import java.util.Locale;
  *
  * Files are this app's own, as every iOS process is a child of it with its uid (README), so
  * nothing is copied or translated: what one side writes the other reads. iOS's apps see a
- * change when they look again (Files: pull down to refresh).
+ * change when they look again (Files: pull down to refresh; iOS 16's is told).
  */
 public final class IosFiles extends DocumentsProvider {
     private static final String TAG = "iDroid";
@@ -341,7 +341,10 @@ public final class IosFiles extends DocumentsProvider {
                                     PLACEHOLDERS.remove(key);  // saved into: no longer only made
                             }
                         }
-                        if (!mac) shared(f);
+                        if (!mac) {
+                            shared(f);
+                            told(id, f);
+                        }
                         changed(parent(id));
                     });
         } catch (IOException e) {
@@ -423,7 +426,10 @@ public final class IosFiles extends DocumentsProvider {
         } catch (IOException e) {
             throw new FileNotFoundException("cannot make " + id + ": " + e.getMessage());
         }
-        if (!mac) shared(f);
+        if (!mac) {
+            shared(f);
+            told(id, f);
+        }
         changed(parentId);
         return id;
     }
@@ -436,6 +442,7 @@ public final class IosFiles extends DocumentsProvider {
         String parentId = parent(id), to = id(parentId, name);
         File t = file(to);
         if (t.exists() || !f.renameTo(t)) throw new FileNotFoundException("cannot rename " + id + " to " + name);
+        told(to, t);
         changed(parentId);
         return to;
     }
@@ -457,6 +464,36 @@ public final class IosFiles extends DocumentsProvider {
         if (!f.setReadable(true, false) || !f.setWritable(true, false))
             Log.w(TAG, "cannot share " + f);
         if (f.isDirectory()) f.setExecutable(true, false);
+    }
+
+    private static final java.util.concurrent.ExecutorService TELL =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "ios-files"));
+
+    /**
+     * Tells iOS 16 of a file or folder made here, so that a folder open in its Files app shows it
+     * at once: the daemon sets its mode again, which the kernel makes a file system event of
+     * (bsd_fs.cpp). Without the daemon (iOS is off) there is nobody to tell.
+     */
+    static void told(Context c, Device d, File f) {
+        if (d != Device.PHONE || !Gpu.cpuOnlySystem(c)) return;
+        File root = new File(d.home(c), "root");
+        String at = f.getPath(), top = root.getPath();
+        if (!at.startsWith(top + "/") || !at.contains("/File Provider Storage/")) return;
+        TELL.execute(() -> {
+            java.util.Map<String, Object> what = new java.util.HashMap<>();
+            what.put("path", at.substring(top.length()));
+            what.put("mode", f.isDirectory() ? "777" : "666");
+            try {
+                DaemonClient.forRoot(root).call("files.chmod", what, 3000);
+            } catch (IOException | RuntimeException e) {
+                Log.i(TAG, "Files is not told of a new file: " + e.getClass().getSimpleName());
+            }
+        });
+    }
+
+    /** The same for a document of this provider. */
+    private void told(String id, File f) {
+        told(getContext(), iosDevice(root(id)), f);
     }
 
     private void changed(String parentId) {

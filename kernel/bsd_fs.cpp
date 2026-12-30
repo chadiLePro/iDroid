@@ -1619,9 +1619,17 @@ bool crosses_fold_mount(const char* from, const char* to) {
   return (volume_dev(from) == dev) != (volume_dev(to) == dev);
 }
 
-EventFile::EventFile(int32_t event, const char* host) : type(event) {
+// In the folder of iOS 16's Files app ("On My iPhone"), whose provider keeps its list by events.
+bool in_files_storage(const char* host) {
+  static constexpr char kFolder[] = "/File Provider Storage";
+  const char* at = strstr(host, kFolder);
+  return at && (at[sizeof kFolder - 1] == '/' || !at[sizeof kFolder - 1]);
+}
+
+EventFile::EventFile(int32_t event, const char* host, bool anywhere) : type(event) {
   // A new file is looked at to tell which of the two types it is.
   if (!fsevents::wanted(type) && (type != fsevents::kCreateFile || !fsevents::wanted(fsevents::kCreateDir))) return;
+  if (!d::g_macos_ssv && !anywhere && !in_files_storage(host)) return;
   char guest[path::kMax], full[path::kMax + sizeof "/System/Volumes/Data"];
   if (!path::strip_root(host, guest)) return;  // in /dev, of which XNU tells nothing either
   // The volume the file is on, and its name there, as XNU gives both without firmlinks.
@@ -3237,7 +3245,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // RENAME_SWAP 0x2 / RENAME_EXCL 0x4 -> Linux RENAME_EXCHANGE / RENAME_NOREPLACE
       unsigned lf = (fl & 0x2 ? 2u : 0u) | (fl & 0x4 ? 1u : 0u);
       if (fl & ~(0x6u | 0x10u)) ILOG(kMissing, "renameatx_np flags %#x", fl);
-      const EventFile from(fsevents::kRename, hp), to(fsevents::kRename, hp2);  // to: what it replaces
+      const bool either = in_files_storage(hp) || in_files_storage(hp2);  // a save moves a file in
+      const EventFile from(fsevents::kRename, hp, either), to(fsevents::kRename, hp2, either);  // to: what it replaces
       *out = rename_files(hp, hp2, lf);
       if (!out->err) {
         path::maybe_invalidate_sys_cache_host(hp);
@@ -3335,6 +3344,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
       int r = d::set_guest_mode(hp, -1, static_cast<uint32_t>(a[isat ? 2 : 1]), follow);
       *out = r ? Sys::fail(r) : Sys::ok();
+      // What Android put there makes no event of its own: the app has the daemon say it (IosFiles.told).
+      if (!r && d::g_phone_document_ids && !strcmp(g_exe_path, "/usr/libexec/idroid-daemon") && in_files_storage(hp))
+        event_created(hp);
       return true;
     }
     case B_fchmod: {
