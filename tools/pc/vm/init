@@ -18,9 +18,14 @@ chown 10234 /w /w/root
 finish() {
   echo "PC: closing iOS"; killall -9 ikernel; sleep 1; cd /; sync; umount /w || mount -o remount,ro /w; echo "PC: closed"; poweroff -f
 }
-(while read -r c; do [ "$c" = stop ] && finish; done < /dev/hvc0) &
+# "now SECONDS": iOS was frozen, and the time has gone on since.
+(while read -r c t; do case $c in stop) finish ;; now) date -s "@$t" > /dev/null; killall -USR1 panelport; echo "PC: awake" ;; esac; done < /dev/hvc0) &
 [ -n "$(arg debug)" ] && telnetd -p 2323 -l /bin/sh
-export HOME=/w TMPDIR=/tmp/s IDROID_PANEL_BIND=0.0.0.0; mkdir -p /tmp/s; chown 10234 /tmp/s
+# The screen and the touches go over a port of their own (panelport.c).
+for p in /sys/class/virtio-ports/*; do
+  [ "$(cat $p/name 2> /dev/null)" = panel ] && setsid /ctl/panelport /dev/${p##*/} 27042 &
+done
+export HOME=/w TMPDIR=/tmp/s; mkdir -p /tmp/s; chown 10234 /tmp/s
 echo "PC: preparing"
 su -p u10234 -c "/ctl/fwprep job -root /w/root; /ctl/fwprep data -root /w/root -ikernel /ctl/ikernel -island-fill keep" > /w/prepare.log 2>&1
 [ -f /w/disks/disk0s1 ] || { echo "PC: ERROR preparing iOS:"; tail -5 /w/prepare.log; finish; }

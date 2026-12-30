@@ -10,12 +10,15 @@ set -e
 cd "$(dirname "$0")/.."
 W=build/pc; OUT="${4:-$W/iDroidPC.exe}"; rm -rf $W; mkdir -p $W/root/bin $W/root/ctl $W/root/etc $W/root/proc $W/root/sys $W/root/dev $W/root/tmp $W/payload
 cp tools/pc/vm/init $W/root/init; cp "$2" $W/root/bin/busybox; cp "$3" $W/root/ctl/fwprep; cp build/android/ikernel $W/root/ctl/ikernel
-[ -z "$STRIP" ] || "$STRIP" $W/root/ctl/ikernel
+"${NDK_BIN:?the NDK's bin directory}/aarch64-linux-android33-clang" -O2 -Wall -Wextra -Werror -static tools/pc/vm/panelport.c -o $W/root/ctl/panelport
+"$NDK_BIN/llvm-strip" $W/root/ctl/ikernel $W/root/ctl/panelport
 printf 'u10234:x:10234:10234::/:/bin/sh\nroot:x:0:0::/:/bin/sh\n' > $W/root/etc/passwd
 printf 'u10234:x:10234:\nroot:x:0:\n' > $W/root/etc/group
 chmod 755 $W/root/init $W/root/bin/busybox $W/root/ctl/*
 (cd $W/root && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 2>/dev/null | gzip -9n) > $W/payload/initrd.gz
 gzip -9nc "$1" > $W/payload/Image.gz
+# Our build of the emulator (tools/pc/qemu), where there is one: without it the PC uses Ubuntu's.
+[ -z "$QEMU" ] || { mkdir $W/payload/emulator; strip -o $W/payload/emulator/qemu-system-aarch64 "$QEMU"; }
 cp tools/pc/wsl/* docker/fetch-firmware.py docker/web-panel.py LICENSE $W/payload/; cp build/host/fwprep $W/payload/fwprep
 cp tools/pc/NOTICES.txt $W/payload/
 sed -i 's/iDroid (Docker)/iOS 16/' $W/payload/web-panel.py

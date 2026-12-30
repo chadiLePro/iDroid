@@ -195,14 +195,19 @@ func run() error {
 	go func() { ended <- c.Wait() }()
 	go openWindow()
 	fmt.Println("\niOS is starting in a window of its own. The FIRST start is very slow: leave it on the Apple logo.")
-	fmt.Println("PRESS ENTER HERE to close iOS safely.")
-	enter := make(chan struct{})
-	go func() { in.ReadString('\n'); close(enter) }()
+	fmt.Println("PRESS ENTER HERE to close iOS: it is saved as it is, and opens again much faster next time.")
+	fmt.Println("(Type off, then Enter, to shut the iPhone down instead.)")
+	enter := make(chan string, 1)
+	go func() { l, _ := in.ReadString('\n'); enter <- strings.TrimSpace(l) }()
 	select {
 	case err := <-ended:
 		return err
-	case <-enter:
-		shown(inside("bash", "/opt/idroid/stop.sh"))
+	case l := <-enter:
+		if strings.EqualFold(l, "off") {
+			shown(inside("bash", "/opt/idroid/stop.sh", "off"))
+		} else {
+			shown(inside("bash", "/opt/idroid/stop.sh"))
+		}
 		<-ended
 		fmt.Println("iOS is closed.")
 		return nil
