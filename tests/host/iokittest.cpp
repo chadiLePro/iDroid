@@ -361,6 +361,7 @@ int g_interest_calls = 0;
 bool enabled() { return g_enabled; }
 bool current(Report*, int64_t*) { return false; }
 bool details(Details*) { return false; }
+uint32_t screen_hz() { return 0; }
 uint64_t add_interest(uint32_t, const uint64_t[8], uint64_t) {
   ++g_interest_calls;
   return 0xBEEF;

@@ -27,6 +27,7 @@ struct Shared {
   std::atomic<uint32_t> generation{0};
   Report report{};
   Health health{-1, -1, -1, -1};
+  std::atomic<uint32_t> screen_hz{0};
   int64_t full_charge = 0;  // mAh, or 0 until a report can estimate it
 };
 Shared* g_shared = nullptr;
@@ -138,6 +139,12 @@ void health(const Health& h) {
   shm::Hold hold(g_shared->lock);
   g_shared->health = h;
 }
+
+void screen_hz(uint32_t hz) {
+  if (g_shared && hz <= 1000) g_shared->screen_hz.store(hz, std::memory_order_relaxed);
+}
+
+uint32_t screen_hz() { return g_shared ? g_shared->screen_hz.load(std::memory_order_relaxed) : 0; }
 
 bool details(Details* out) {
   if (!g_shared) return false;

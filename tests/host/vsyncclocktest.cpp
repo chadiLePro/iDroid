@@ -30,6 +30,17 @@ int64_t off(uint64_t beat, uint64_t refresh, uint64_t period) {
 
 int main() {
   {
+    using idroid::vsync_every;
+    check(vsync_every(120, 0) == 1 && vsync_every(120, 120) == 1 && vsync_every(60, 120) == 1, "a screen that is not held has every beat");
+    check(vsync_every(120, 60) == 2 && vsync_every(120, 59) == 2 && vsync_every(120, 30) == 4, "at half its rate, every other");
+    check(vsync_every(120, 90) == 1 && vsync_every(120, 48) == 1 && vsync_every(120, 1) == 1, "no part of it that is not whole");
+    idroid::VsyncClock clock(kPeriod);
+    const uint64_t first = clock.next(1000000000ull);
+    const uint64_t second = clock.next(first, 2);
+    check(second == first + 2 * kPeriod && clock.next(second + 5 * kPeriod, 2) == second + 6 * kPeriod, "half the beats, in phase");
+    check(clock.next(second + 6 * kPeriod) == second + 7 * kPeriod, "and all of them again");
+  }
+  {
     // Wakeups up to 3 ms late do not add up: 1200 beats are ten seconds.
     idroid::VsyncClock clock(kPeriod);
     const uint64_t start = 5000000000ull;

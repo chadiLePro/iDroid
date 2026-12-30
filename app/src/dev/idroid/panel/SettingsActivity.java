@@ -2445,6 +2445,10 @@ public final class SettingsActivity extends Activity {
             row(g, getString(R.string.share_install), getString(current == Device.PAD ? R.string.share_detail_pad : R.string.share_detail),
                     v -> Installer.manageHelper(this, current));
             if (current == Device.PHONE)
+                ui.switchRow(g, getString(R.string.clip_auto), getString(R.string.clip_auto_detail), ClipboardSync.on(this),
+                        (button, checked) -> getSharedPreferences("panel", MODE_PRIVATE).edit()
+                                .putBoolean(ClipboardSync.PREF, checked).apply());
+            if (current == Device.PHONE)
                 row(g, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
             row(g, getString(R.string.folder_title), getString(R.string.folder_detail),
                     v -> AndroidFolder.choose(this, current));

@@ -10,4 +10,6 @@
     <string name="clip_long_mac">Text exceeds 65,534 UTF-8 bytes</string>
     <string name="clip_title">Clipboard</string>
     <string name="clip_detail">Transfer plain text through iDroid Assistant</string>
+    <string name="clip_auto">Automatic copy and paste</string>
+    <string name="clip_auto_detail">Text copied in Android can be pasted in iOS. Text copied in iOS can be pasted in Android once you leave iDroid</string>
 </resources>

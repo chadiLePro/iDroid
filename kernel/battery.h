@@ -33,6 +33,12 @@ struct Health {
 inline constexpr uint32_t kHealthMagic = 0x48424449;  // 'IDBH'
 void health(const Health& h);
 
+// The rate Android holds the screen at below what it can, in Hz, for its battery saver or for heat;
+// 0: it does not. On the same link, as an 'IDPR' record.
+inline constexpr uint32_t kScreenMagic = 0x52504449;  // 'IDPR'
+void screen_hz(uint32_t hz);
+uint32_t screen_hz();
+
 // All of it, for Settings' Battery page: sysctl net.idroid.battery (guest/panel/Battery16.c).
 struct Details {
   Report report;

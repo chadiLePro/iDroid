@@ -82,6 +82,13 @@ final class BatteryLink {
         link.put(record);
     }
 
+    private static final int SCREEN_MAGIC = 0x52504449;  // 'IDPR', kernel/battery.h's screen_hz
+
+    /** The rate Android holds the screen at for its battery saver or for heat; 0: it does not. */
+    static void screenHz(Context c, int hz) {
+        post(c, ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(SCREEN_MAGIC).putInt(hz).array());
+    }
+
     /** Has the next record of a type go to ikernel also when it is the same as the last. */
     static void forget(int magic) {
         synchronized (BatteryLink.class) {

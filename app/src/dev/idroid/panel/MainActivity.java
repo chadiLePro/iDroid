@@ -175,6 +175,11 @@ public class MainActivity extends Activity {
         if (!(modeHz > 0f || liveHz > 0f)) return;
         int displayId = d.getDisplayId();
         boolean capped = isDisplayRateCapped();
+        // iOS 16 draws at a beat of its own: at the rate Android holds the screen at, if it does.
+        if (Device.current(this) == Device.PHONE) {
+            float held = !capped ? 0f : modeHz > 0f && liveHz > 0f ? Math.min(modeHz, liveHz) : Math.max(modeHz, liveHz);
+            BatteryLink.screenHz(this, Math.round(held));
+        }
         boolean unchanged = hasSyncedRefresh
                 && displayId == lastRefreshDisplayId
                 && Float.floatToIntBits(modeHz) == Float.floatToIntBits(lastRefreshModeHz)
@@ -516,6 +521,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     bluetooth.reconcile();
                     LowPower.update(this);
+                    ClipboardSync.entered(this);
                     if (device == Device.PHONE) {
                         watchReadyBoot = boot;
                         floatWatchIfReady();
@@ -1615,7 +1621,10 @@ public class MainActivity extends Activity {
         View decor = getWindow().peekDecorView();
         syncMic(resumed && hasFocus && !isInPictureInPictureMode());
         bluetooth.focus(resumed && hasFocus && !isInPictureInPictureMode());
-        if (hasFocus) GuestClipboard.onPanelFocus(this);
+        if (hasFocus) {
+            GuestClipboard.onPanelFocus(this);
+            ClipboardSync.entered(this);
+        } else ClipboardSync.left(this);
         inputFocus(panelHasFocus() && resumed && !isInPictureInPictureMode());
         if (hasFocus) {
             if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);

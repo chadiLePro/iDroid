@@ -283,6 +283,10 @@ void test_health() {
   battery::health({98, 250, 4900, 600});
   check(battery::details(&d) && d.health == 98 && d.report.cycles == 250 && d.design == 4900 && d.charge_seconds == 600,
         "the maker's health and cycles");
+  check(battery::screen_hz() == 0, "the screen is not held");
+  battery::screen_hz(60);
+  battery::screen_hz(5000);
+  check(battery::screen_hz() == 60, "the battery saver holds it at 60 Hz");
   battery::health({101, 1, 4900, -1});
   battery::health({0, 1, 4900, -1});
   check(battery::details(&d) && d.health == 98, "no health that cannot be");

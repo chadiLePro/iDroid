@@ -967,6 +967,7 @@ void* battery_main(void*) {
         if (need == 4) {
           if (magic == kBatteryMagic) need += sizeof(battery::Report);
           else if (magic == battery::kHealthMagic) need += sizeof(battery::Health);
+          else if (magic == battery::kScreenMagic) need += sizeof(uint32_t);
           else if (magic == kLocationMagic) need += sizeof(sensors::Report);
           else if (magic == cellular::kMagic) need += sizeof(cellular::Report);
           else if (magic == cellular::kSettingsMagic) need += sizeof(uint32_t);
@@ -984,6 +985,10 @@ void* battery_main(void*) {
           battery::Health health;
           memcpy(&health, record + 4, sizeof health);
           battery::health(health);
+        } else if (magic == battery::kScreenMagic) {
+          uint32_t hz;
+          memcpy(&hz, record + 4, sizeof hz);
+          battery::screen_hz(hz);
         } else if (magic == kLocationMagic) {
           sensors::Report report;
           memcpy(&report, record + 4, sizeof report);

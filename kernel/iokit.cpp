@@ -6328,7 +6328,7 @@ void* send_vsyncs(void*) {
   VsyncClock clock(1000000000ull / hz);
   prctl(PR_SET_TIMERSLACK, 1ul);  // 50 us of it by default
   logf("iokit: iOS 16 vsync at %llu Hz", (unsigned long long)hz);
-  uint64_t told = 0;
+  uint64_t told = 0, held = 1;
   for (;;) {
     {
       // No client, no beat: the CPU sleeps while the panel is off or still.
@@ -6336,7 +6336,12 @@ void* send_vsyncs(void*) {
       while (!g_vsync16.port || !g_vsync16.func) g_vsync16.changed.wait(hold);
     }
     if (const uint64_t glass = g_glass16.exchange(0, std::memory_order_relaxed)) clock.observe(glass);
-    const uint64_t beat = clock.next(frames_now_ns());
+    const uint64_t every = vsync_every(hz, battery::screen_hz());
+    if (every != held) {
+      logf("iokit: iOS 16 vsync at %llu Hz", (unsigned long long)(hz / every));
+      held = every;
+    }
+    const uint64_t beat = clock.next(frames_now_ns(), every);
     const timespec at = {static_cast<time_t>(beat / 1000000000), static_cast<long>(beat % 1000000000)};
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &at, nullptr) == EINTR) {
     }
@@ -6369,8 +6374,8 @@ void* send_vsyncs(void*) {
     const uint64_t when = mach_time_of(beat);
     m.args[0] = m.args[2] = when & 0xFFFFFFFFu;
     m.args[1] = m.args[3] = when >> 32;
-    m.args[4] = interval & 0xFFFFFFFFu;
-    m.args[5] = interval >> 32;
+    m.args[4] = (interval * every) & 0xFFFFFFFFu;
+    m.args[5] = (interval * every) >> 32;
     const uint64_t r = ipc::kernel_send(port, 20, reinterpret_cast<const uint8_t*>(&m), sizeof m);
     if (told < 3 || r) {
       if (told < 3 || !said_before(0x1A6F5000ull)) logf("iokit: iOS 16 vsync to port %#x: %#llx", port, (unsigned long long)r);

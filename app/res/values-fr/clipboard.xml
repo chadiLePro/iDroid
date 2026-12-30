@@ -10,4 +10,6 @@
     <string name="clip_long_mac">Le texte dépasse 65 534 octets UTF-8</string>
     <string name="clip_title">Presse-papiers</string>
     <string name="clip_detail">Transférer du texte brut via iDroid Assistant</string>
+    <string name="clip_auto">Copier-coller automatique</string>
+    <string name="clip_auto_detail">Le texte copié dans Android peut être collé dans iOS. Le texte copié dans iOS peut être collé dans Android dès que vous quittez iDroid</string>
 </resources>
