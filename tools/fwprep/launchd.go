@@ -1514,6 +1514,9 @@ func jobCmd(args []string) (result error) {
 		if err := patchLaunchd16(*root); err != nil {
 			fmt.Fprintf(os.Stderr, "fwprep: cannot give extensions the time to start: %v\n", err)
 		}
+		if err := disableBluetoothAudioPlugin(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot set the Bluetooth audio plugin aside: %v\n", err)
+		}
 	}
 	if err := refreshCachePatches(*root); err != nil {
 		return errors.Join(err, ensureOwnJobs(*root))

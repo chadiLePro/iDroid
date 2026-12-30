@@ -1014,7 +1014,7 @@ func applyMacLaunchdPruning(root string) error {
 	if err := pruneMacLaunchd(root); err != nil {
 		return err
 	}
-	if err := disableMacBluetoothAudioPlugin(root); err != nil {
+	if err := disableBluetoothAudioPlugin(root); err != nil {
 		return err
 	}
 	if err := consolidateMacXPCInfoPlists(root); err != nil {
@@ -1316,10 +1316,11 @@ func pruneMacSystemLibraryTreeState(doc map[string]any) {
 	}
 }
 
-// disableMacBluetoothAudioPlugin moves BTAudioHALPlugin.driver out of coreaudiod's
-// HAL scan directory because com.apple.bluetoothd is pruned on macOS: otherwise the
+// disableBluetoothAudioPlugin moves BTAudioHALPlugin.driver out of coreaudiod's (iOS:
+// mediaserverd's) HAL scan directory because com.apple.bluetoothd is pruned on macOS, and does
+// not run on a PC's iOS, which has no Bluetooth of an iPhone's: otherwise the
 // plugin spins at ~40% CPU and leaks XPC objects retrying bluetoothd with zero backoff.
-func disableMacBluetoothAudioPlugin(root string) error {
+func disableBluetoothAudioPlugin(root string) error {
 	src := filepath.Join(root, "System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver")
 	if _, err := os.Stat(src); err != nil {
 		if os.IsNotExist(err) {
