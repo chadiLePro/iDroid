@@ -18,8 +18,9 @@ chown 10234 /w /w/root
 finish() {
   echo "PC: closing iOS"; killall -9 ikernel; sleep 1; cd /; sync; umount /w || mount -o remount,ro /w; echo "PC: closed"; poweroff -f
 }
-# "now SECONDS": iOS was frozen, and the time has gone on since.
-(while read -r c t; do case $c in stop) finish ;; now) date -s "@$t" > /dev/null; killall -USR1 panelport; echo "PC: awake" ;; esac; done < /dev/hvc0) &
+# "now SECONDS": iOS was frozen, and the time has gone on since. "battery READING": batteryport.c.
+(while read -r c t; do case $c in stop) finish ;; now) date -s "@$t" > /dev/null; killall -USR1 panelport; echo "PC: awake" ;;
+  battery) echo "$t" > /tmp/battery; killall -USR1 batteryport ;; esac; done < /dev/hvc0) &
 [ -n "$(arg debug)" ] && telnetd -p 2323 -l /bin/sh
 # The screen and the touches go over a port of their own (panelport.c).
 for p in /sys/class/virtio-ports/*; do
@@ -45,7 +46,13 @@ if grep -qi 0x5247 /sys/bus/pci/devices/*/device && [ -x /ctl/gpu-host ]; then
   for i in $(seq 60); do grep -q 'listening on' /w/gpu-host.log && gpu="--gpu @idroid-gpu --gpu-not cameracaptured" && break; pidof gpu-host > /dev/null || break; sleep 1; done
   if [ -n "$gpu" ]; then echo "PC: the GPU draws"; else echo "PC: the GPU did not start, the CPU draws:"; tail -3 /w/gpu-host.log; fi
 fi
-su -p u10234 -c "ulimit -n 65536; cd /w; exec setsid /ctl/ikernel --root /w/root --panel-port 27042 --refresh $(arg hz) $gpu --system-env CA_DISABLE_DETACHED=1 /sbin/launchd" > /w/boot.log 2>&1 &
+# The PC's battery, where it has one that Linux can read.
+power=
+if [ -n "$(arg battery)" ]; then
+  arg battery > /tmp/battery; power="--battery-socket /tmp/s/battery"
+  su -p u10234 -c "exec setsid /ctl/batteryport /tmp/s/battery /tmp/battery" &
+fi
+su -p u10234 -c "ulimit -n 65536; cd /w; exec setsid /ctl/ikernel --root /w/root --panel-port 27042 --refresh $(arg hz) $gpu $power --system-env CA_DISABLE_DETACHED=1 /sbin/launchd" > /w/boot.log 2>&1 &
 echo "PC: starting iOS"
 while sleep 15; do
   pidof ikernel > /dev/null || { echo "PC: ERROR iOS ended:"; tail -5 /w/boot.log; finish; }

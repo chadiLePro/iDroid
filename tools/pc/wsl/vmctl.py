@@ -98,7 +98,12 @@ def wake():
     q.finish(600)
     os.replace(RAM, USED)
     os.sync()
-    q("cont")
+    try:
+        q("cont")
+    except Exception:
+        # It did not run (the disk is in use, say): the state still goes with the disk.
+        os.replace(USED, RAM)
+        raise
     os.remove(USED)
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(5)

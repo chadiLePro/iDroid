@@ -28,7 +28,7 @@ machine() {
   tail -n +1 -F console.log 2> /dev/null | grep --line-buffered '^PC: ' &
   "$qemu" -M virt -cpu "${IDROID_CPU:-max,pauth-impdef=on,sve=off,sme=off,cntfrq=24000000}" -accel tcg,thread=multi,tb-size=1024 -smp "$cpus" -m "$mem" \
     -display none -qmp unix:qmp.sock,server=on,wait=off -serial file:console.log -no-reboot -kernel Image.gz -initrd initrd.gz \
-    -append "console=ttyAMA0 quiet mitigations=off panic=1 now=$(date +%s) hz=60 ${IDROID_ARGS:-}" \
+    -append "console=ttyAMA0 quiet mitigations=off panic=1 now=$(date +%s) hz=60 battery=$(./battery.sh) ${IDROID_ARGS:-}" \
     -drive file=ios.img,format=raw,if=none,id=a,cache=writeback,discard=unmap -device virtio-blk-pci,drive=a \
     -device virtio-serial-pci -chardev socket,id=c,path=ctl.sock,server=on,wait=off -device virtconsole,chardev=c \
     -chardev socket,id=p,host=127.0.0.1,port=27042,server=on,wait=off -device virtserialport,chardev=p,name=panel \
@@ -44,11 +44,21 @@ if [ -f state/ram ]; then
     # Nothing ran yet, so the disk is as it was: a start from the beginning is safe.
     echo "It could not be woken: it starts from the beginning."
     kill $vm; wait $vm; pkill -x tail; rm -f state/ram; machine
+  else
+    echo "It stopped while waking: open iDroidPC again."; kill $vm
   fi
 else machine; fi
 flock -u 9
+# The battery's readings, as they change.
+(told=
+while kill -0 $vm 2> /dev/null; do
+  now=$(./battery.sh)
+  [ -n "$now" ] && [ "$now" != "$told" ] && printf 'battery %s\n' "$now" | timeout 5 socat -t 1 - UNIX-CONNECT:ctl.sock > /dev/null 2>&1 && told=$now
+  sleep 30
+done) > /dev/null 2>&1 9>&- &
+readings=$!
 wait $vm
 code=$?
-sleep 1; kill $web 2> /dev/null; pkill -x tail
+sleep 1; kill $web $readings 2> /dev/null; pkill -x tail
 [ $code = 0 ] || tail -3 qemu.log
 exit $code

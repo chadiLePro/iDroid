@@ -11,7 +11,8 @@ cd "$(dirname "$0")/.."
 W=build/pc; OUT="${4:-$W/iDroidPC.exe}"; rm -rf $W; mkdir -p $W/root/bin $W/root/ctl $W/root/etc $W/root/proc $W/root/sys $W/root/dev $W/root/tmp $W/payload
 cp tools/pc/vm/init $W/root/init; cp "$2" $W/root/bin/busybox; cp "$3" $W/root/ctl/fwprep; cp build/android/ikernel $W/root/ctl/ikernel
 "${NDK_BIN:?the NDK's bin directory}/aarch64-linux-android33-clang" -O2 -Wall -Wextra -Werror -static tools/pc/vm/panelport.c -o $W/root/ctl/panelport
-"$NDK_BIN/llvm-strip" $W/root/ctl/ikernel $W/root/ctl/panelport
+"$NDK_BIN/aarch64-linux-android33-clang" -O2 -Wall -Wextra -Werror -static tools/pc/vm/batteryport.c -o $W/root/ctl/batteryport
+"$NDK_BIN/llvm-strip" $W/root/ctl/ikernel $W/root/ctl/panelport $W/root/ctl/batteryport
 printf 'u10234:x:10234:10234::/:/bin/sh\nroot:x:0:0::/:/bin/sh\n' > $W/root/etc/passwd
 printf 'u10234:x:10234:\nroot:x:0:\n' > $W/root/etc/group
 chmod 755 $W/root/init $W/root/bin/busybox $W/root/ctl/*
