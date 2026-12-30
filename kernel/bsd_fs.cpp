@@ -375,6 +375,7 @@ void fill_statfs(const Mount& m, const char* host_path, uint8_t* out) {
   int32_t fsid[2] = {m.fsid, mount_type(m)};
   memcpy(out + 48, fsid, 8);
   uint32_t type = static_cast<uint32_t>(fsid[1]), flags = m.flags;
+  if (content_protected(m.on, g_exe_path)) flags |= 0x80;  // MNT_CPROTECT
   memcpy(out + 60, &type, 4);
   memcpy(out + 64, &flags, 4);
   strncpy(reinterpret_cast<char*>(out + 72), m.type, 15);
@@ -1624,6 +1625,10 @@ bool in_files_storage(const char* host) {
   static constexpr char kFolder[] = "/File Provider Storage";
   const char* at = strstr(host, kFolder);
   return at && (at[sizeof kFolder - 1] == '/' || !at[sizeof kFolder - 1]);
+}
+
+bool content_protected(const char* mounted_on, std::string_view exe) {
+  return d::g_phone_document_ids && !strcmp(mounted_on, "/private/var") && exe.ends_with("/HealthKit.framework/healthd");
 }
 
 EventFile::EventFile(int32_t event, const char* host, bool anywhere) : type(event) {

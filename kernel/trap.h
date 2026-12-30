@@ -262,6 +262,13 @@ bool volume_root(const char* guest);
 // Prefix for the physical spelling of a Mac firmlink, or nullptr.
 const char* firmlink_mount(const char* guest);
 
+// Whether a process is told that the volume mounted there is formatted for content protection
+// (MNT_CPROTECT). iOS 16's healthd hears of an unlock only where /var is
+// (MKBDeviceFormattedForContentProtection). Without that it takes the lock of a start with a
+// passcode for good, and never begins to count steps. It alone is told: files here are not
+// encrypted under the passcode (passcode.h).
+bool content_protected(const char* mounted_on, std::string_view exe);
+
 // The FSEvents (fsevents.h) of a call that changes what is at a host path. For a file about to
 // be removed or renamed this is made before the call, and posted after it if it succeeded. It
 // looks nothing up unless a watcher wants the event.

@@ -293,6 +293,19 @@ static void test_files_storage(const std::string& app) {
   darwin::g_macos_ssv = mac, darwin::g_phone_document_ids = phone;
 }
 
+// iOS 16's healthd alone is told that /var is formatted for content protection (MNT_CPROTECT).
+static void test_content_protection() {
+  const bool phone = darwin::g_phone_document_ids;
+  const char healthd[] = "/System/Library/Frameworks/HealthKit.framework/healthd";
+  darwin::g_phone_document_ids = true;
+  check(content_protected("/private/var", healthd), "iOS 16: healthd sees /var with content protection");
+  check(!content_protected("/", healthd), "not the system volume");
+  check(!content_protected("/private/var", "/usr/libexec/securityd"), "nor any other process");
+  darwin::g_phone_document_ids = false;
+  check(!content_protected("/private/var", healthd), "nor another iOS");
+  darwin::g_phone_document_ids = phone;
+}
+
 int main() {
   shm::init();
   proc::init_first(getpid());
@@ -557,6 +570,7 @@ int main() {
 
   test_phone_documents();
   test_files_storage(app);
+  test_content_protection();
 
   std::string rm = std::string("rm -rf ") + root;
   if (system(rm.c_str()) != 0) {}
