@@ -313,6 +313,7 @@ struct Proc {
   int32_t task_role;              // task_role_t, TASK_UNSPECIFIED (0) until set
   DirtyState dirty;               // whether it is at work, as it says itself (jetsam spares it)
   MemoryStatus memstat;           // jetsam priority, assertions, managed flag, relaunch behavior
+  bool in_front;                  // an app with a foreground's priority (app_group)
   TaskSuppressionPolicy task_suppression;  // TASK_SUPPRESSION_POLICY (macOS)
   uint64_t tcp_rx_bytes, tcp_tx_bytes, tcp_rx_packets, tcp_tx_packets;
   uint64_t udp_rx_bytes, udp_tx_bytes, udp_rx_packets, udp_tx_packets;
@@ -6143,6 +6144,31 @@ void MemoryStatus::apply_spawn(uint16_t jetsam_flags, int32_t priority, uint32_t
   }
 }
 
+// Where the machine shares its processors by groups (tools/pc/vm/init, on a PC that emulates
+// them), the app RunningBoard gives a foreground's priority has the screen programs' share, and
+// goes back to the services' as it loses it. A phone has no such groups.
+struct AppGroup {
+  int32_t host = 0;  // 0: nothing to do
+  bool front = false;
+};
+static AppGroup app_group(Proc& p) {  // g->lock held
+  constexpr int32_t kPrioForegroundSupport = 90;  // XNU's JETSAM_PRIORITY_FOREGROUND_SUPPORT
+  const bool front = p.memstat.current_effective_priority() >= kPrioForegroundSupport;
+  if (front == p.in_front || !launch_boost::should_boost(p.path, true)) return {};
+  p.in_front = front;
+  return {p.host_pid, front};
+}
+static void apply(const AppGroup& a) {  // without the lock: the host may take milliseconds
+  if (!a.host) return;
+  const int fd = open(a.front ? "/sys/fs/cgroup/app/cgroup.procs" : "/sys/fs/cgroup/back/cgroup.procs",
+                      O_WRONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  char pid[16];
+  const int n = snprintf(pid, sizeof pid, "%d", a.host);
+  (void)!write(fd, pid, static_cast<size_t>(n));
+  close(fd);
+}
+
 trap::Sys memorystatus_control(uint32_t cmd, int32_t pid, uint32_t flags, uint64_t buffer,
                                uint64_t buffersize) {
   auto may_control = []() -> bool {
@@ -6256,15 +6282,21 @@ trap::Sys memorystatus_control(uint32_t cmd, int32_t pid, uint32_t flags, uint64
       PriorityProperties props{};
       if (!trap::copy_in(&props, buffer, sizeof props)) return trap::Sys::fail(d::EFAULT_);
       const int64_t now = now_ns();
-      shm::Hold h(g->lock);
-      Proc* p = lookup(pid);
-      if (!p) return trap::Sys::fail(d::ESRCH_);
-      if (p->pid == 1) return trap::Sys::fail(d::EPERM_);
-      const bool is_assertion = (flags & MemoryStatus::kFlagSetPriorityAssertion) != 0;
-      if (is_assertion && !p->memstat.managed()) return trap::Sys::fail(d::EPERM_);
-      const int err =
-          p->memstat.set_priority(props.priority, props.user_data, is_assertion, p->dirty, now);
-      return err ? trap::Sys::fail(err) : trap::Sys::ok(0);
+      AppGroup group;
+      {
+        shm::Hold h(g->lock);
+        Proc* p = lookup(pid);
+        if (!p) return trap::Sys::fail(d::ESRCH_);
+        if (p->pid == 1) return trap::Sys::fail(d::EPERM_);
+        const bool is_assertion = (flags & MemoryStatus::kFlagSetPriorityAssertion) != 0;
+        if (is_assertion && !p->memstat.managed()) return trap::Sys::fail(d::EPERM_);
+        const int err =
+            p->memstat.set_priority(props.priority, props.user_data, is_assertion, p->dirty, now);
+        if (err) return trap::Sys::fail(err);
+        group = app_group(*p);
+      }
+      apply(group);
+      return trap::Sys::ok(0);
     }
 
     case MemoryStatus::kCmdElevatedInactiveEnable:
@@ -6324,14 +6356,19 @@ trap::Sys memorystatus_control(uint32_t cmd, int32_t pid, uint32_t flags, uint64
           return trap::Sys::fail(d::EINVAL_);
       }
       const int64_t now = now_ns();
-      shm::Hold h(g->lock);
-      for (const auto& e : entries) {
-        if (e.pid <= 1) continue;
-        Proc* p = by_pid(e.pid);
-        if (!p || p->exited) continue;
-        (void)p->memstat.set_priority(e.priority, e.user_data, /*is_assertion=*/false, p->dirty,
-                                      now);
+      std::vector<AppGroup> groups;
+      {
+        shm::Hold h(g->lock);
+        for (const auto& e : entries) {
+          if (e.pid <= 1) continue;
+          Proc* p = by_pid(e.pid);
+          if (!p || p->exited) continue;
+          (void)p->memstat.set_priority(e.priority, e.user_data, /*is_assertion=*/false, p->dirty,
+                                        now);
+          if (const AppGroup a = app_group(*p); a.host) groups.push_back(a);
+        }
       }
+      for (const AppGroup& a : groups) apply(a);
       return trap::Sys::ok(0);
     }
 
