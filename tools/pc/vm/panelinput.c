@@ -90,7 +90,19 @@ static void keyboard(int there) {
                           .uuid = "1d201d00-0000-4000-8000-000000000001", .name = "PC Keyboard"}, sizeof(struct Keyboard));
 }
 
+// The first touch, which the launcher ends iOS's slow start for (tools/pc/gpu/main.go, settle).
+static void touched(void) {
+  static int said;
+  if (said) return;
+  said = 1;
+  const int fd = open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
+  if (fd < 0) return;
+  dprintf(fd, "PC: touched\n");
+  close(fd);
+}
+
 static void home_gesture(void) {
+  touched();
   touch(kDown, 0.5f, 0.995f);
   for (int i = 1; i <= 12; i++) {
     nanosleep(&(struct timespec){0, 16000000}, NULL);
@@ -172,7 +184,7 @@ int main(int argc, char** argv) {
         else if (e.type == EV_KEY && e.code < BTN_MISC) key(e.code, e.value);
         else if (e.type == EV_SYN) {
           if (press != held) {
-            if (press) touch(kDown, x, rim(y, 0.03f));
+            if (press) touched(), touch(kDown, x, rim(y, 0.03f));
             else touch(kUp, x, y);
             held = press;
           }

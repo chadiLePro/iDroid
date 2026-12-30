@@ -274,16 +274,22 @@ func (v *machine) clock() error {
 	return v.tell(fmt.Sprintf("now %d", time.Now().Unix()))
 }
 
-// settle waits for the start to be over, and then sets the clock: when the programs of the lock
-// screen run and the processors had little to do twice in a row, or after bootLimit. It says how
-// far the start is, in the PC's time.
+// settle waits for the start to be over, and then sets the clock: when the wallpaper, the last of
+// the lock screen, has been drawn for a while or the person uses iOS, when the processors had
+// little to do twice in a row, or after bootLimit. It says how far the start is, in the PC's time.
 const bootLimit = 20 * time.Minute
+
+// drawnFor is that while, in iOS's seconds, which are bootClock of the PC's.
+const drawnFor = 30
 
 func (v *machine) settle(began time.Time) {
 	quiet, seen := 0, ""
 	for quiet < 2 && time.Since(began) < bootLimit {
 		time.Sleep(3 * time.Second)
 		s := lastStatus(v.path("console.log"))
+		if s.wallpaper > 0 && (s.touched || s.wallpaper >= drawnFor) {
+			break
+		}
 		if s.line == "" || s.line == seen {
 			continue
 		}
@@ -303,8 +309,9 @@ func (v *machine) settle(began time.Time) {
 }
 
 type status struct {
-	line                     string
-	up, services, apps, busy int
+	line                                string
+	up, services, apps, busy, wallpaper int
+	touched                             bool
 }
 
 // lastStatus is the last whole line about the start that tools/pc/vm/init wrote.
@@ -312,12 +319,13 @@ func lastStatus(path string) (last status) {
 	b, _ := os.ReadFile(path)
 	b = b[:bytes.LastIndexByte(b, '\n')+1]
 	for _, l := range strings.Split(string(b), "\n") {
-		var s status
+		last.touched = last.touched || strings.Contains(l, "PC: touched")
+		s := status{touched: last.touched}
 		i := strings.Index(l, "PC: up ")
 		if i < 0 {
 			continue
 		}
-		if n, _ := fmt.Sscanf(l[i:], "PC: up %d s, %d services, %d apps registered, busy %d", &s.up, &s.services, &s.apps, &s.busy); n == 4 {
+		if n, _ := fmt.Sscanf(l[i:], "PC: up %d s, %d services, %d apps registered, busy %d, wallpaper %d", &s.up, &s.services, &s.apps, &s.busy, &s.wallpaper); n == 5 {
 			s.line = l
 			last = s
 		}

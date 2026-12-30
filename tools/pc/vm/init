@@ -95,15 +95,16 @@ trace="$(arg trace)"; [ -n "$trace" ] && trace="--log trap --only $trace --guest
 su -p u10234 -c "ulimit -n 65536; cd /w; exec setsid /ctl/ikernel --root /w/root --panel-port 27042 --refresh $(arg hz) $gpu $power --system-env CA_DISABLE_DETACHED=1 $trace /sbin/launchd" > /w/boot.log 2>&1 &
 echo "PC: starting iOS"
 [ -d /sys/fs/cgroup/back ] && echo $$ > /sys/fs/cgroup/cgroup.procs
-# How busy the processors were, in hundredths of one, is what the launcher tells the end of the
-# start by.
+# How busy the processors were, in hundredths of one, and for how long the program that draws the
+# wallpaper has run, the last of the lock screen, are what the launcher tells the end of the start by.
 ticks() { read -r x u n s i w q t r < /proc/stat; echo $((u + n + s + q + t)); }
 up() { cut -d. -f1 /proc/uptime; }
-t0=$(ticks); u0=$(up)
+t0=$(ticks); u0=$(up); drawn=
 # A program without a parent ends as this one's, which wakes the sleep: so by the clock.
 while :; do
   while [ $(($(up) - u0)) -lt 15 ]; do sleep 5; done
   t1=$(ticks); u1=$(up); busy=$(((t1 - t0) / (u1 - u0))); t0=$t1; u0=$u1
+  [ -n "$drawn" ] || { cat /proc/[0-9]*/comm 2> /dev/null | grep Post | grep -qv PosterBoard && drawn=$((u1 - 1)); }
   pidof ikernel > /dev/null || { echo "PC: ERROR iOS ended:"; tail -5 /w/boot.log; finish; }
-  echo "PC: up $u1 s, $(ps | grep -c '[i]kernel') services, $(grep -ac 'Setting NSExtensionVersion\|Generating identifiers' /w/boot.log) apps registered, busy $busy"
+  echo "PC: up $u1 s, $(ps | grep -c '[i]kernel') services, $(grep -ac 'Setting NSExtensionVersion\|Generating identifiers' /w/boot.log) apps registered, busy $busy, wallpaper $((u1 - ${drawn:-$u1}))"
 done
