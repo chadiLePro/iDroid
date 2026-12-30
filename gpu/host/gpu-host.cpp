@@ -4714,6 +4714,25 @@ class Host {
     return kIOReturnSuccess;
   }
 
+#ifdef IDROID_PCI_DEVICE
+ public:
+  // The window's mode, whose picture is the scanout's black until the first present. Without a
+  // mode the device sends no pointer: the window has nothing to scale it by.
+  void set_mode(uint32_t width, uint32_t height) {
+    RgfxSetScanout mode = {};
+    mode.header.type = RGFX_CMD_SET_SCANOUT;
+    mode.width = width;
+    mode.height = height;
+    mode.stride = (width * RGFX_SCANOUT_BYTES_PER_PIXEL + RGFX_SCANOUT_STRIDE_ALIGN - 1) &
+                  ~uint32_t{RGFX_SCANOUT_STRIDE_ALIGN - 1};
+    mode.offset = RGFX_ALLOCATIONS_OFFSET;
+    std::vector<uint8_t> reply;
+    post(bytes_of(mode), RGFX_EVT_COMPLETE, &reply);
+    if (status_of(reply) != RGFX_STATUS_OK) say("the window: its mode was answered %u", status_of(reply));
+  }
+
+ private:
+#endif
   // ---- the display's events -------------------------------------------------------------------
 
   // The display's context and its listen queue, made at the first event a swap names
@@ -6089,6 +6108,9 @@ int main(int argc, char** argv) {
   host.set_present_drawn_ms(present_wait_ms);
   if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
+#ifdef IDROID_PCI_DEVICE
+  if (relay) host.set_mode(mode_width, mode_height);
+#endif
   started.store(true);
   std::thread([dump_set] {
     for (int sig;;)
