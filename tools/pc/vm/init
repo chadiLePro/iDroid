@@ -30,7 +30,22 @@ echo "PC: preparing"
 su -p u10234 -c "/ctl/fwprep job -root /w/root; /ctl/fwprep data -root /w/root -ikernel /ctl/ikernel -island-fill keep" > /w/prepare.log 2>&1
 [ -f /w/disks/disk0s1 ] || { echo "PC: ERROR preparing iOS:"; tail -5 /w/prepare.log; finish; }
 [ -f /w/boot.log ] && mv /w/boot.log /w/boot.previous.log
-su -p u10234 -c "ulimit -n 65536; cd /w; exec setsid /ctl/ikernel --root /w/root --panel-port 27042 --refresh $(arg hz) --system-env CA_DISABLE_DETACHED=1 /sbin/launchd" > /w/boot.log 2>&1 &
+# The PC's GPU, where the machine has it (gpu/host/pci_device.cpp); without it, or where it does
+# not start, the CPU draws.
+gpu=
+if grep -qi 0x5247 /sys/bus/pci/devices/*/device && [ -x /ctl/gpu-host ]; then
+  for m in iommufd vfio vfio-pci-core vfio-pci; do insmod /ctl/$m.ko; done
+  # The iPhone's side of it: replaced as the image's changes.
+  e=/w/root/System/Library/Extensions
+  if ! cmp -s /ctl/reims-graphics.bundle/reims-graphics $e/reims-graphics.bundle/reims-graphics; then
+    rm -rf $e/reims-graphics.bundle; cp -r /ctl/reims-graphics.bundle $e/; chown -R 10234 $e/reims-graphics.bundle
+  fi
+  # shellcheck disable=SC2046
+  setsid /ctl/gpu-host $(arg gpuhost | tr , ' ') @idroid-gpu > /w/gpu-host.log 2>&1 &
+  for i in $(seq 60); do grep -q 'listening on' /w/gpu-host.log && gpu="--gpu @idroid-gpu --gpu-not cameracaptured" && break; pidof gpu-host > /dev/null || break; sleep 1; done
+  if [ -n "$gpu" ]; then echo "PC: the GPU draws"; else echo "PC: the GPU did not start, the CPU draws:"; tail -3 /w/gpu-host.log; fi
+fi
+su -p u10234 -c "ulimit -n 65536; cd /w; exec setsid /ctl/ikernel --root /w/root --panel-port 27042 --refresh $(arg hz) $gpu --system-env CA_DISABLE_DETACHED=1 /sbin/launchd" > /w/boot.log 2>&1 &
 echo "PC: starting iOS"
 while sleep 15; do
   pidof ikernel > /dev/null || { echo "PC: ERROR iOS ended:"; tail -5 /w/boot.log; finish; }

@@ -106,7 +106,13 @@
 
 #include "control_wait.hpp"
 #include "display_events.hpp"
+#ifdef IDROID_PCI_DEVICE
+#include "pci_display.hpp"
+// pci_device.cpp: a descriptor of the region of its own, -1 for none.
+extern "C" int idroid_pci_region_file(const RvgGraphicsDevice* device);
+#else
 #include "display_out.hpp"
+#endif
 #include "frame_hint.hpp"
 #include "frame_trace.hpp"
 #include "gpu_perf.hpp"
@@ -522,9 +528,11 @@ class Host {
     if (display) {
       window.mode_width = static_cast<uint16_t>(display->width());
       window.mode_height = static_cast<uint16_t>(display->height());
+#ifndef IDROID_PCI_DEVICE
       rvg_android_set_native_window(display->window());
       const RvgAndroidAhbSink ahb_sink = display->ahb_sink();
       rvg_android_set_ahb_sink(&ahb_sink);
+#endif
       config.window = &window;
     }
     if (ram_size_) {
@@ -1277,6 +1285,11 @@ class Host {
   // The region's file: the library maps a memfd of its own and hands out the mapping alone,
   // so it is found among this process's files by the mapping's inode.
   int find_region_file() {
+#ifdef IDROID_PCI_DEVICE
+    return idroid_pci_region_file(device_);
+  }
+  int find_library_region_file() {
+#endif
     FILE* maps = fopen("/proc/self/maps", "r");
     if (!maps) return -1;
     unsigned long long inode = 0;
