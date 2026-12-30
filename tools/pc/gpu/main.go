@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -115,6 +116,7 @@ func ensureDisk(dir string) error {
 }
 
 type monitor struct {
+	sync.Mutex
 	c *os.File
 	r *bufio.Reader
 }
@@ -136,6 +138,8 @@ func dial(name string, ended chan error) (*os.File, error) {
 }
 
 func (m *monitor) do(name string, args map[string]any) (map[string]any, error) {
+	m.Lock()
+	defer m.Unlock()
 	q := map[string]any{"execute": name}
 	if args != nil {
 		q["arguments"] = args
@@ -196,7 +200,11 @@ func (v *machine) path(n string) string { return filepath.Join(v.dir, n) }
 func (v *machine) start(memory int, wake bool) error {
 	mon, ctl := fmt.Sprintf("idroid-mon-%d", os.Getpid()), fmt.Sprintf("idroid-ctl-%d", os.Getpid())
 	cpus := min(max(runtime.NumCPU()/2, 4), 8)
-	args := []string{"-M", "virt", "-cpu", "max,pauth-impdef=on,sve=off,sme=off,cntfrq=24000000",
+	rate := bootClock
+	if wake {
+		rate = 1
+	}
+	args := []string{"-M", fmt.Sprintf("virt,clock-divisor=%d", rate), "-cpu", "max,pauth-impdef=on,sve=off,sme=off,cntfrq=24000000",
 		"-accel", "tcg,thread=multi,tb-size=1024", "-smp", fmt.Sprint(cpus), "-m", fmt.Sprint(memory),
 		"-name", "iOS 16", "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
 		"-chardev", "pipe,id=m,path=" + mon, "-chardev", "pipe,id=c,path=" + ctl, "-mon", "chardev=m,mode=control", "-kernel", "Image.gz", "-initrd", "initrd.gz",
@@ -246,10 +254,75 @@ func (v *machine) start(memory int, wake bool) error {
 	if v.ctl, err = dial(ctl, v.ended); err != nil {
 		return err
 	}
-	v.mon = &monitor{c, bufio.NewReader(c)}
+	v.mon = &monitor{c: c, r: bufio.NewReader(c)}
 	v.mon.r.ReadBytes('\n')
 	_, err = v.mon.do("qmp_capabilities", nil)
 	return err
+}
+
+// bootClock is how many times slower than the PC's clock iOS's goes while it starts. iOS ends a
+// widget, or the wallpaper's poster, that does not start in the seconds an iPhone needs, and an
+// emulated processor needs several times those: at the PC's rate they were ended and started over
+// for as long as the start lasted, and the wallpaper stayed black.
+const bootClock = 4
+
+// clock has iOS's clock go at the PC's rate from now on, and has it show the time.
+func (v *machine) clock() error {
+	if _, err := v.mon.do("qom-set", map[string]any{"path": "/machine", "property": "clock-divisor", "value": 1}); err != nil {
+		return err
+	}
+	return v.tell(fmt.Sprintf("now %d", time.Now().Unix()))
+}
+
+// settle waits for the start to be over, and then sets the clock: when the programs of the lock
+// screen run and the processors had little to do twice in a row, or after bootLimit. It says how
+// far the start is, in the PC's time.
+const bootLimit = 20 * time.Minute
+
+func (v *machine) settle(began time.Time) {
+	quiet, seen := 0, ""
+	for quiet < 2 && time.Since(began) < bootLimit {
+		time.Sleep(3 * time.Second)
+		s := lastStatus(v.path("console.log"))
+		if s.line == "" || s.line == seen {
+			continue
+		}
+		seen = s.line
+		fmt.Printf("  %d s: %d services of iOS run\n", int(time.Since(began).Seconds()), s.services)
+		if s.services >= 60 && s.busy < 75 {
+			quiet++
+		} else {
+			quiet = 0
+		}
+	}
+	if err := v.clock(); err != nil {
+		fmt.Println("iOS's clock could not be set:", err)
+		return
+	}
+	fmt.Printf("iOS has started: %d s.\n", int(time.Since(began).Seconds()))
+}
+
+type status struct {
+	line                     string
+	up, services, apps, busy int
+}
+
+// lastStatus is the last whole line about the start that tools/pc/vm/init wrote.
+func lastStatus(path string) (last status) {
+	b, _ := os.ReadFile(path)
+	b = b[:bytes.LastIndexByte(b, '\n')+1]
+	for _, l := range strings.Split(string(b), "\n") {
+		var s status
+		i := strings.Index(l, "PC: up ")
+		if i < 0 {
+			continue
+		}
+		if n, _ := fmt.Sscanf(l[i:], "PC: up %d s, %d services, %d apps registered, busy %d", &s.up, &s.services, &s.apps, &s.busy); n == 4 {
+			s.line = l
+			last = s
+		}
+	}
+	return last
 }
 
 // The guest's own small command line (tools/pc/vm/init).
@@ -358,6 +431,7 @@ func run() error {
 			v.cmd.Process.Kill()
 			<-v.ended
 			os.Remove(v.path("ram"))
+			wake = false
 			err = v.start(memory, false)
 		}
 	}
@@ -366,6 +440,9 @@ func run() error {
 		return err
 	}
 	fmt.Println("\niOS shows in a window of its own, once it draws. A start from the beginning is slow.")
+	if !wake {
+		go v.settle(time.Now())
+	}
 	fmt.Println("Mouse: a finger. F1: home, F2: side button, F3 and F4: volume.")
 	fmt.Println("PRESS ENTER HERE to close iOS as it is; type off, then Enter, to shut it down.")
 	go func() {

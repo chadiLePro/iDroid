@@ -32,7 +32,7 @@ if grep -qi 0x1052 /sys/bus/pci/devices/*/device && [ -x /ctl/panelinput ]; then
 fi
 export HOME=/w TMPDIR=/tmp/s; mkdir -p /tmp/s; chown 10234 /tmp/s
 echo "PC: preparing"
-su -p u10234 -c "/ctl/fwprep job -root /w/root; /ctl/fwprep data -root /w/root -ikernel /ctl/ikernel -island-fill keep -emulated" > /w/prepare.log 2>&1
+su -p u10234 -c "/ctl/fwprep job -root /w/root -emulated; /ctl/fwprep data -root /w/root -ikernel /ctl/ikernel -island-fill keep -emulated" > /w/prepare.log 2>&1
 [ -f /w/disks/disk0s1 ] || { echo "PC: ERROR preparing iOS:"; tail -5 /w/prepare.log; finish; }
 [ -f /w/boot.log ] && mv /w/boot.log /w/boot.previous.log
 # The PC's GPU, where the machine has it (gpu/host/pci_device.cpp); without it, or where it does
@@ -56,9 +56,40 @@ if [ -n "$(arg battery)" ]; then
   arg battery > /tmp/battery; power="--battery-socket /tmp/s/battery"
   su -p u10234 -c "exec setsid /ctl/batteryport /tmp/s/battery /tmp/battery" &
 fi
-su -p u10234 -c "ulimit -n 65536; cd /w; exec setsid /ctl/ikernel --root /w/root --panel-port 27042 --refresh $(arg hz) $gpu $power --system-env CA_DISABLE_DETACHED=1 /sbin/launchd" > /w/boot.log 2>&1 &
+# What draws the screen and answers a touch goes before what works behind it, as on an iPhone:
+# a hundred services start at once, and each had as much of the processor as SpringBoard. A
+# program that launchd starts is in launchd's group until it is seen here.
+first() {
+  cd /sys/fs/cgroup
+  while sleep 1; do
+    for p in /proc/[0-9]*; do
+      p=${p#/proc/}
+      read -r c < /proc/$p/comm || continue
+      case $c in
+        launchd|runningboardd|SpringBoard|backboardd|PosterBoard|CollectionsPost|lsd|cfprefsd|gpu-host|panelinput|panelport)
+          case $f in *" $p "*) ;; *) echo $p > front/cgroup.procs ;; esac ;;
+        *) case $f in *" $p "*) echo $p > back/cgroup.procs ;; esac ;;
+      esac
+    done
+    f=" "; while read -r p; do f="$f$p "; done < front/cgroup.procs
+  done 2> /dev/null
+}
+if mount -t cgroup2 cgroup /sys/fs/cgroup && echo +cpu > /sys/fs/cgroup/cgroup.subtree_control; then
+  mkdir /sys/fs/cgroup/front /sys/fs/cgroup/back; echo 1000 > /sys/fs/cgroup/front/cpu.weight
+  first &
+  echo $$ > /sys/fs/cgroup/back/cgroup.procs
+fi
+# "trace=NAME,NAME" on the kernel's command line: those programs' own logs, in boot.log.
+trace="$(arg trace)"; [ -n "$trace" ] && trace="--log trap --only $trace --guest-env OS_ACTIVITY_DT_MODE=1"
+su -p u10234 -c "ulimit -n 65536; cd /w; exec setsid /ctl/ikernel --root /w/root --panel-port 27042 --refresh $(arg hz) $gpu $power --system-env CA_DISABLE_DETACHED=1 $trace /sbin/launchd" > /w/boot.log 2>&1 &
 echo "PC: starting iOS"
+[ -d /sys/fs/cgroup/back ] && echo $$ > /sys/fs/cgroup/cgroup.procs
+# How busy the processors were, in hundredths of one, is what the launcher tells the end of the
+# start by.
+ticks() { read -r x u n s i w q t r < /proc/stat; echo $((u + n + s + q + t)); }
+t0=$(ticks)
 while sleep 15; do
+  t1=$(ticks); busy=$(((t1 - t0) / 15)); t0=$t1
   pidof ikernel > /dev/null || { echo "PC: ERROR iOS ended:"; tail -5 /w/boot.log; finish; }
-  echo "PC: up $(cut -d. -f1 /proc/uptime) s, $(ps | grep -c '[i]kernel') services, $(grep -ac 'Setting NSExtensionVersion\|Generating identifiers' /w/boot.log) apps registered"
+  echo "PC: up $(cut -d. -f1 /proc/uptime) s, $(ps | grep -c '[i]kernel') services, $(grep -ac 'Setting NSExtensionVersion\|Generating identifiers' /w/boot.log) apps registered, busy $busy"
 done
