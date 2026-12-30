@@ -288,6 +288,14 @@ if [ -f build/guest-cellular16/idroid-cellular ]; then
     echo "build-apk.sh: no build/guest-airdrop16: iOS 16's AirDrop will not open Android's share menu"
   fi
   (cd "$O" && zip -q -r base.apk assets/daemons-ios16)
+  # The encoder iOS 16's VideoToolbox loads (scripts/build-recorder16.sh).
+  if [ -f build/guest-recorder16/H264H7.videoencoder ]; then
+    mkdir -p "$O/assets/recorder-ios16"
+    cp build/guest-recorder16/H264H7.videoencoder "$O/assets/recorder-ios16/"
+    (cd "$O" && zip -q base.apk assets/recorder-ios16/H264H7.videoencoder)
+  else
+    echo "build-apk.sh: no build/guest-recorder16: iOS 16 cannot record its screen"
+  fi
 else
   echo "build-apk.sh: no build/guest-cellular16/idroid-cellular: iOS 16 will show no mobile signal"
 fi

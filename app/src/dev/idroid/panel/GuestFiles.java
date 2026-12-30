@@ -97,6 +97,8 @@ final class GuestFiles {
             copyCached(c, "assets/daemons-ios16/", new File(root, "usr/libexec"));
             // The two names the Metal bundle opens for OpenGL ES shaders (scripts/build-gl16.sh).
             copyCached(c, "assets/gl-ios16/", root);
+            // The H.264 encoder that says what may be set (guest/recorder): screen recording needs it.
+            copyCached(c, "assets/recorder-ios16/", new File(root, "System/Library/VideoEncoders"));
             // fix38 to fix41 put a group of their own on Settings' Battery page.
             deleteRetiredDaemons(root, "idroid-battery16.dylib");
         }

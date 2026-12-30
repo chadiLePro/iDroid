@@ -33,6 +33,14 @@ static OSStatus (*emit)(void *, void *, OSStatus, VTEncodeInfoFlags, CMSampleBuf
 
 static atomic_uint configuring;
 
+#ifdef IDROID_RECORDER
+// iOS 16 (guest/recorder): the AVC encoder says what may be set. AVAssetWriter refuses a setting
+// its encoder does not list, and Control Center's screen recording asks for five.
+static const bool settableAvc = true;
+#elif !defined IDROID_FTVC_ENCODER
+static const bool settableAvc = false;
+#endif
+
 #ifndef IDROID_FTVC_ENCODER
 bool cameraEncoderStarting(void) {
   return atomic_load_explicit(&configuring, memory_order_relaxed) != 0;
@@ -59,6 +67,8 @@ struct Encoder {
   int bitrate;
   atomic_int newBitrate;  // 0: as it is
   int interval, sinceSync;
+  double seconds;       // the longest time between sync frames, or 0
+  bool started;         // a first frame's colours are in the format
 #endif
 };
 
@@ -335,6 +345,31 @@ fail:
   return NULL;
 }
 
+#ifdef IDROID_RECORDER
+// The app's codec writes BT.601 in its parameter sets whatever the pixels are (the camera's are
+// that). A frame says its own colours, and the movie is to say the same.
+static void takeColours(struct Encoder *e, CVPixelBufferRef pixel) {
+  const CFStringRef keys[][2] = {
+    {kCVImageBufferColorPrimariesKey, kCMFormatDescriptionExtension_ColorPrimaries},
+    {kCVImageBufferTransferFunctionKey, kCMFormatDescriptionExtension_TransferFunction},
+    {kCVImageBufferYCbCrMatrixKey, kCMFormatDescriptionExtension_YCbCrMatrix},
+  };
+  NSDictionary *has = (NSDictionary *)CMFormatDescriptionGetExtensions(e->format);
+  NSMutableDictionary *want = [NSMutableDictionary dictionaryWithDictionary:has];
+  for (int i = 0; i < 3; ++i) {
+    CFTypeRef value = CVBufferCopyAttachment(pixel, keys[i][0], NULL);
+    if (!value) return;  // all three or none
+    want[(id)keys[i][1]] = (id)value;
+    CFRelease(value);
+  }
+  if ([want isEqual:has]) return;
+  CMVideoFormatDescriptionRef format = NULL;
+  if (CMVideoFormatDescriptionCreate(NULL, kCMVideoCodecType_H264, e->width, e->height, (CFDictionaryRef)want, &format)) return;
+  CFRelease(e->format);
+  e->format = format;
+}
+#endif
+
 static OSStatus receiveSample(struct Encoder *e, CMTime pts, CMTime duration,
                          CMSampleBufferRef *out) {
   uint32_t word;
@@ -420,6 +455,11 @@ static int encode(CFTypeRef object, void *source, CVPixelBufferRef pixel, CMTime
   if (!failure && !e->pixels && !configure(e))
     failure = failSession(e, kVTVideoEncoderNotAvailableNowErr);
   if (e->interval > 0 && e->sinceSync >= e->interval) sync = true;
+  if (e->seconds > 0 && e->sinceSync >= e->seconds * e->rate) sync = true;
+#ifdef IDROID_RECORDER
+  if (!failure && !e->started && pixel) takeColours(e, pixel);
+  e->started = true;  // no reply is read before the first frame is sent
+#endif
   e->sinceSync = sync ? 1 : e->sinceSync + 1;
 #endif
   if (!failure && !sendPixel(e, pixel, sync))
@@ -496,6 +536,7 @@ static int copyDisplayHint(CFTypeRef object, CFStringRef key, CFAllocatorRef all
 #else
 // What a screen's session may set. VideoToolbox asks setProperty for nothing that is not here.
 static OSStatus copySupported(CFTypeRef object, CFDictionaryRef *out) {
+  struct Encoder *e = CMBaseObjectGetDerivedStorage(object);
   NSDictionary *settable = @{(id)kVTPropertyReadWriteStatusKey : (id)kVTPropertyReadWriteStatus_ReadWrite};
   *out = (CFDictionaryRef)[@{
     (id)kVTCompressionPropertyKey_AverageBitRate : settable,
@@ -505,7 +546,7 @@ static OSStatus copySupported(CFTypeRef object, CFDictionaryRef *out) {
     (id)kVTCompressionPropertyKey_AllowFrameReordering : settable,
     (id)kVTCompressionPropertyKey_MaxKeyFrameInterval : settable,
     (id)kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration : settable,
-    @"NegotiationDetails" : settable,
+    e->screen ? @"NegotiationDetails" : (id)kVTCompressionPropertyKey_H264EntropyMode : settable,
   } retain];
   return 0;
 }
@@ -536,15 +577,18 @@ static int setProperty(CFTypeRef object, CFStringRef key, CFTypeRef value) {
     if (!number || n < 0) return kVTParameterErr;
     e->interval = n;  // 0: the encoder's choice, which is none but the ones asked for
   } else if (CFEqual(key, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration)) {
-    if (!number || [(NSNumber *)value doubleValue] != 0) return kVTParameterErr;  // 0: no limit
+    double seconds = number ? [(NSNumber *)value doubleValue] : -1;  // 0: no limit
+    if (seconds < 0 || (e->screen && seconds > 0)) return kVTParameterErr;
+    e->seconds = seconds;
   } else if (CFEqual(key, kVTCompressionPropertyKey_ProfileLevel)) {
     // 8 bits a sample; the level is the codec's choice for the size and the rates.
-    if (!string || ![(NSString *)value hasPrefix:@"HEVC_Main_"]) return kVTParameterErr;
+    if (!string || ![(NSString *)value hasPrefix:e->screen ? @"HEVC_Main_" : @"H264_"]) return kVTParameterErr;
   } else if (CFEqual(key, CFSTR("NegotiationDetails"))) {
     // "FLS" alone is a list of no features.
     e->features = string && [(NSString *)value length] && ![(NSString *)value isEqualToString:@"FLS"];
   } else if (!CFEqual(key, kVTCompressionPropertyKey_RealTime) &&
-             !CFEqual(key, kVTCompressionPropertyKey_AllowFrameReordering)) {
+             !CFEqual(key, kVTCompressionPropertyKey_AllowFrameReordering) &&
+             (e->screen || !CFEqual(key, kVTCompressionPropertyKey_H264EntropyMode))) {
     return kVTPropertyNotSupportedErr;
   }
   return 0;
@@ -570,7 +614,7 @@ static int create(OSType type, CFAllocatorRef allocator, CFTypeRef *out) {
 #else
   static const struct Base cameraBase = {.version = 1, .storage = sizeof(struct Encoder),
                                         .invalidate = invalidate, .finalize = finalize};
-  static const struct Base screenBase = {.version = 1, .storage = sizeof(struct Encoder),
+  static const struct Base settableBase = {.version = 1, .storage = sizeof(struct Encoder),
                                         .invalidate = invalidate, .finalize = finalize,
                                         .copy = copyProperty, .set = setProperty};
   static const struct Methods {
@@ -581,11 +625,11 @@ static int create(OSType type, CFAllocatorRef allocator, CFTypeRef *out) {
     typeof(copySupported) *supported;
     void *properties, *serializable;
   } cameraMethods = {1, start, encode, complete, NULL, NULL, NULL},
-    screenMethods = {1, start, encode, complete, copySupported, NULL, NULL};
+    settableMethods = {1, start, encode, complete, copySupported, NULL, NULL};
   static const struct Table camera = {NULL, &cameraBase, &cameraMethods};
-  static const struct Table screen = {NULL, &screenBase, &screenMethods};
+  static const struct Table settable = {NULL, &settableBase, &settableMethods};
   bool isScreen = type == kCMVideoCodecType_HEVC;
-  int rc = CMDerivedObjectCreate(allocator, isScreen ? &screen : &camera, encoderClass(), out);
+  int rc = CMDerivedObjectCreate(allocator, isScreen || settableAvc ? &settable : &camera, encoderClass(), out);
 #endif
   if (!rc) {
     struct Encoder *e = CMBaseObjectGetDerivedStorage(*out);
@@ -629,7 +673,7 @@ void registerVideoEncoder(OSType codec, NSString *identifier) {
 #else
   if (!reg || !encoderClass || !setAttributes || !emit) return;
   @autoreleasepool {
-    NSMutableDictionary *info = [NSMutableDictionary dictionaryWithDictionary:@{@"VTRating": @500, @"VTIsHardwareAccelerated": @YES}];
+    NSMutableDictionary *info = [NSMutableDictionary dictionaryWithDictionary:@{@"VTRating": settableAvc ? @600 : @500, @"VTIsHardwareAccelerated": @YES}];
     if (identifier) info[@"CMClassImplementationID"] = identifier;
     reg(codec, (CFDictionaryRef)info, create);
   }
