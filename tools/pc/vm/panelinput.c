@@ -83,6 +83,11 @@ static void home_gesture(void) {
   touch(kUp, 0.5f, 0.395f);
 }
 
+// Where a press comes down. iOS takes a swipe for one over the edge (Home, Notification Center,
+// Control Center) only where it begins at the edge, and a mouse stops short of it: one
+// that comes down in the band beside an edge comes down at it.
+static float rim(float at, float band) { return at < band ? 0.001f : at > 1 - band ? 0.999f : at; }
+
 static void key(unsigned code, int value) {
   if (value == 2) return;  // iOS repeats keys itself
   if (code == KEY_F1) {
@@ -147,7 +152,11 @@ int main(int argc, char** argv) {
         else if (e.type == EV_KEY && e.code == BTN_LEFT) press = e.value != 0;
         else if (e.type == EV_KEY && e.code < BTN_MISC) key(e.code, e.value);
         else if (e.type == EV_SYN) {
-          if (press != held) touch(press ? kDown : kUp, x, y), held = press;
+          if (press != held) {
+            if (press) touch(kDown, x, rim(y, 0.03f));
+            else touch(kUp, x, y);
+            held = press;
+          }
           else if (held && moved) touch(kMove, x, y);
           moved = 0;
         }
