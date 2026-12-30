@@ -1084,14 +1084,41 @@ void patch_cpu_reads(std::vector<TSDSites>& images) {
 }
 
 
-// Makes a function of the cache that asks MobileGestalt return 1, where it is the one known.
-void answer_yes(uint64_t at, const std::array<uint32_t, 3>& was) {
-  if (at < g_cache.base || at + sizeof was > g_cache.base + g_cache.size) return;
+// Whether `was` is the cache's code at `at`.
+template <size_t N>
+bool is_cache_code(uint64_t at, const std::array<uint32_t, N>& was) {
+  if (at < g_cache.base || at + sizeof was > g_cache.base + g_cache.size) return false;
   bool code = false;
   for (int i = 0; i < g_nexec_maps && !code; ++i)
     code = at >= g_exec_maps[i].lo && at + sizeof was <= g_exec_maps[i].hi;
-  if (!code || memcmp(reinterpret_cast<const void*>(at), was.data(), sizeof was) != 0) return;
-  std::vector<std::pair<uint64_t, uint32_t>> words = {{at, 0x52800020u}, {at + 4, 0xD65F03C0u}};  // mov w0, #1; ret
+  return code && memcmp(reinterpret_cast<const void*>(at), was.data(), sizeof was) == 0;
+}
+
+// Makes a function of the cache return `yes`, where it is the one known.
+void answer(uint64_t at, const std::array<uint32_t, 3>& was, bool yes) {
+  if (!is_cache_code(at, was)) return;
+  std::vector<std::pair<uint64_t, uint32_t>> words = {{at, yes ? 0x52800020u : 0x52800000u},  // mov w0, #yes
+                                                      {at + 4, 0xD65F03C0u}};                 // ret
+  patch_pages_words(words);
+}
+
+void answer_yes(uint64_t at, const std::array<uint32_t, 3>& was) { answer(at, was, true); }
+
+// MobileGestalt says of some models that their battery can be authenticated. Its chip
+// (AppleAuthCPRelay) is not in an Android phone, and Settings' Battery Health page waits for it for
+// ever. Without it the page neither waits nor says that the battery is Apple's. 16.6.1 (20G81)
+// only, as below; fwprep's registry version 25 has MobileGestalt forget the earlier answer.
+void no_battery_authentication() { answer(0x19DDE1BD8, {0xD503237Fu, 0xA9BE6FFCu, 0xA9017BFDu}, false); }
+
+// -[_ATXAppPredictor _getPredictionForItems:...]: scores the apps into a vector that stays empty
+// until duetexpertd's featurizer is made (after the first unlock), and std::vector's bounds check
+// ended the daemon on four threads at once. Both checks of the scoring block leave it instead:
+// b.ls to the throw -> b.ls to the block's return. No scores then, and none made up.
+void no_scores_before_the_featurizer() {
+  if (!is_cache_code<1>(0x1C35969B8, {0x54000309u}) || !is_cache_code<1>(0x1C35969F4, {0x54000129u}) ||
+      !is_cache_code<3>(0x1C3596A08, {0xA9427BFDu, 0xA9414FF4u, 0xA8C357F6u}))
+    return;
+  std::vector<std::pair<uint64_t, uint32_t>> words = {{0x1C35969B8, 0x54000289u}, {0x1C35969F4, 0x540000A9u}};
   patch_pages_words(words);
 }
 
@@ -1302,6 +1329,8 @@ void map_shared_cache(const char* guest_dir) {
   if (identity::phone() && identity::os_major() == 16) {
     show_cellular_in_control_center();
     power_wifi_from_control_center();
+    no_battery_authentication();
+    no_scores_before_the_featurizer();
   }
   g_cache_cpu_apps = needs_cpu_apps();
   if (g_cache_cpu_apps) apply_cache_words(host, "idroid-cpu-apps");
