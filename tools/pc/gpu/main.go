@@ -31,6 +31,23 @@ var payload []byte
 
 var in = bufio.NewReader(os.Stdin)
 
+// readLine ends at a carriage return too: wsl.exe can leave the console in a mode where Enter
+// gives nothing else, and that has no echo and no line editing.
+func readLine() (string, error) {
+	var l []byte
+	for {
+		b, err := in.ReadByte()
+		if err != nil || b == '\n' || b == '\r' {
+			return string(l), err
+		}
+		if (b == 8 || b == 127) && len(l) > 0 {
+			l = l[:len(l)-1]
+		} else if b >= ' ' && b != 127 {
+			l = append(l, b)
+		}
+	}
+}
+
 func inside(args ...string) *exec.Cmd {
 	c := exec.Command("wsl.exe", append([]string{"-d", distro, "-u", "root", "-e"}, args...)...)
 	c.Env = append(os.Environ(), "WSL_UTF8=1")
@@ -359,7 +376,7 @@ func run() error {
 		}
 	}()
 	enter := make(chan string, 1)
-	go func() { l, _ := in.ReadString('\n'); enter <- strings.TrimSpace(l) }()
+	go func() { l, _ := readLine(); enter <- strings.TrimSpace(l) }()
 	select {
 	case err := <-v.ended:
 		if err != nil {
@@ -388,7 +405,7 @@ func main() {
 	if err := run(); err != nil {
 		fmt.Println("\n" + err.Error())
 		fmt.Println("Press Enter to close.")
-		in.ReadString('\n')
+		readLine()
 		os.Exit(1)
 	}
 }

@@ -37,6 +37,23 @@ var payload []byte
 
 var in = bufio.NewReader(os.Stdin)
 
+// readLine ends at a carriage return too: wsl.exe can leave the console in a mode where Enter
+// gives nothing else, and that has no echo and no line editing.
+func readLine() (string, error) {
+	var l []byte
+	for {
+		b, err := in.ReadByte()
+		if err != nil || b == '\n' || b == '\r' {
+			return string(l), err
+		}
+		if (b == 8 || b == 127) && len(l) > 0 {
+			l = l[:len(l)-1]
+		} else if b >= ' ' && b != 127 {
+			l = append(l, b)
+		}
+	}
+}
+
 func wsl(args ...string) *exec.Cmd {
 	c := exec.Command("wsl.exe", args...)
 	c.Env = append(os.Environ(), "WSL_UTF8=1")
@@ -160,7 +177,7 @@ func run() error {
 	dir := filepath.Join(base, distro)
 	if len(os.Args) > 1 && os.Args[1] == "--uninstall" {
 		fmt.Printf("This deletes iOS on this PC and everything saved in it. Type yes to go on: ")
-		if l, _ := in.ReadString('\n'); strings.TrimSpace(l) != "yes" {
+		if l, _ := readLine(); strings.TrimSpace(l) != "yes" {
 			return errors.New("nothing was deleted")
 		}
 		if err := shown(wsl("--unregister", distro)); err != nil {
@@ -198,7 +215,7 @@ func run() error {
 	fmt.Println("PRESS ENTER HERE to close iOS: it is saved as it is, and opens again much faster next time.")
 	fmt.Println("(Type off, then Enter, to shut the iPhone down instead.)")
 	enter := make(chan string, 1)
-	go func() { l, _ := in.ReadString('\n'); enter <- strings.TrimSpace(l) }()
+	go func() { l, _ := readLine(); enter <- strings.TrimSpace(l) }()
 	select {
 	case err := <-ended:
 		return err
@@ -220,7 +237,7 @@ func main() {
 	if err := run(); err != nil {
 		fmt.Println("\n" + err.Error())
 		fmt.Println("Press Enter to close.")
-		in.ReadString('\n')
+		readLine()
 		os.Exit(1)
 	}
 }
