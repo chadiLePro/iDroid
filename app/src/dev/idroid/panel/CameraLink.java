@@ -141,6 +141,12 @@ final class CameraLink implements Closeable {
         @Override public void onCameraAccessPrioritiesChanged() { recover(); }
     };
     private CameraDevice camera;
+    /** iOS ends a stream and asks for the next one for each lens and mode. The device stays open this
+     *  long for a stream of the same Android camera, which then has no close and open to wait for. */
+    private static final long PARK_MS = 1500;
+    private CameraDevice parked;  // camera handler only, as the readers its last pictures come to
+    private final List<ImageReader> parkedReaders = new ArrayList<>();
+    private final Runnable unpark = this::closeParked;
     private CameraCharacteristics cameraInfo;
     private Source activeSource;
     private boolean cameraHasAutoFocus;
@@ -502,8 +508,10 @@ final class CameraLink implements Closeable {
                 int softwareRotation = rotation != null && rotation != CaptureRequest.SCALER_ROTATE_AND_CROP_NONE
                         ? 0 : degrees;
                 boolean hasFlash = Boolean.TRUE.equals(info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
+                boolean reuse = parked != null && parked.getId().equals(source.id);
+                if (!reuse) closeParked();
                 TorchLink.cameraOpening(source.id, !client.front && hasFlash, torch);
-                manager.openCamera(source.id, new CameraDevice.StateCallback() {
+                CameraDevice.StateCallback state = new CameraDevice.StateCallback() {
                     @Override public void onOpened(CameraDevice device) {
                         if (opened != generation || current != client || closed || paused) {
                             device.close();
@@ -537,21 +545,27 @@ final class CameraLink implements Closeable {
                         startPreview(client, source);
                     }
                     @Override public void onDisconnected(CameraDevice device) {
-                        if (opened != generation) { device.close(); return; }
+                        if (dropped(device, opened)) return;
                         if (camera == device || camera == null) releaseCamera();
                         if (camera != device) device.close();
                         Log.w("iDroidCamera", "Android took the camera away");
                         lose();  // the guest stays: iOS does not reconnect a cut stream
                     }
                     @Override public void onError(CameraDevice device, int error) {
-                        if (opened != generation) { device.close(); return; }
+                        if (dropped(device, opened)) return;
                         Log.w("iDroidCamera", "Camera error " + error);
                         if (camera == device || camera == null) releaseCamera();
                         if (camera != device) device.close();
                         if (error == ERROR_CAMERA_DEVICE || error == ERROR_CAMERA_SERVICE) errors++;
                         lose();
                     }
-                }, handler);
+                };
+                if (reuse) {
+                    CameraDevice device = parked;
+                    parked = null;
+                    handler.removeCallbacks(unpark);
+                    state.onOpened(device);
+                } else manager.openCamera(source.id, state, handler);
                 return;
             }
         } catch (CameraAccessException | SecurityException e) {
@@ -1212,6 +1226,7 @@ final class CameraLink implements Closeable {
                     return;
                 }
                 session = configured;
+                closeParkedReaders();
                 try {
                     // Consume any zoom update that arrived while the capture session was configuring.
                     if (!client.front) {
@@ -1424,6 +1439,11 @@ final class CameraLink implements Closeable {
             private boolean pendingIsShot;
 
             @Override public void onImageAvailable(ImageReader source) {
+                if (parkedReaders.contains(source)) {  // of the stream before: only make room
+                    Image old = source.acquireLatestImage();
+                    if (old != null) old.close();
+                    return;
+                }
                 if (current != client || (source != reader && source != stillReader)) return;
                 if (sending && tag == 1) return;
                 if (tag == 1) {
@@ -1813,10 +1833,35 @@ final class CameraLink implements Closeable {
     }
 
     private void releaseCameraIf(Client owner) {
-        if (activeClient == owner) releaseCamera();
+        if (activeClient == owner) releaseCamera(!closed && !paused && !lost);
     }
 
-    private void releaseCamera() {
+    /** Whether the device's end is none of the open stream's. The callbacks outlive the open they are of. */
+    private boolean dropped(CameraDevice device, int opened) {
+        if (device == parked) { closeParked(); return true; }
+        if (device == camera || opened == generation) return false;
+        device.close();
+        return true;
+    }
+
+    private void closeParked() {
+        handler.removeCallbacks(unpark);
+        if (parked != null) {
+            parked.close();
+            parked = null;
+            if (camera == null) TorchLink.cameraClosed(torch);
+        }
+        closeParkedReaders();
+    }
+
+    private void closeParkedReaders() {
+        for (ImageReader old : parkedReaders) old.close();
+        parkedReaders.clear();
+    }
+
+    private void releaseCamera() { releaseCamera(false); }
+
+    private void releaseCamera(boolean park) {
         generation++;
         handler.removeCallbacks(releaseFocus);
         deferredFocusRelease = false;
@@ -1850,9 +1895,23 @@ final class CameraLink implements Closeable {
         baseZoomRatio = null;
         targetFpsRange = null;
         torchOn = false;
+        if (park && camera != null && session != null) {
+            try {
+                session.abortCaptures();
+                closeParked();
+                parked = camera;
+                camera = null;
+                if (reader != null) parkedReaders.add(reader);
+                if (stillReader != null) parkedReaders.add(stillReader);
+                reader = stillReader = null;
+                handler.postDelayed(unpark, PARK_MS);
+            } catch (CameraAccessException | IllegalStateException e) {
+                Log.w("iDroidCamera", "the camera is not kept: " + e.getClass().getSimpleName());
+            }
+        }
         if (session != null) { session.close(); session = null; }
         if (camera != null) { camera.close(); camera = null; }
-        TorchLink.cameraClosed(torch);
+        if (parked == null) TorchLink.cameraClosed(torch);
         cameraInfo = null;
         cameraHasAutoFocus = false;
         cameraHasFlash = false;
@@ -1897,10 +1956,14 @@ final class CameraLink implements Closeable {
     private void releaseNow() {
         if (Thread.currentThread() == thread) {
             releaseCamera();
+            closeParked();
         } else {
             CountDownLatch released = new CountDownLatch(1);
             if (handler.post(() -> {
-                try { releaseCamera(); }
+                try {
+                    releaseCamera();
+                    closeParked();
+                }
                 finally { released.countDown(); }
             })) {
                 try { released.await(1, TimeUnit.SECONDS); }
