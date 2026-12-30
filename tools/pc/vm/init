@@ -34,6 +34,16 @@ export HOME=/w TMPDIR=/tmp/s; mkdir -p /tmp/s; chown 10234 /tmp/s
 echo "PC: preparing"
 su -p u10234 -c "/ctl/fwprep job -root /w/root -emulated; /ctl/fwprep data -root /w/root -ikernel /ctl/ikernel -island-fill keep -emulated" > /w/prepare.log 2>&1
 [ -f /w/disks/disk0s1 ] || { echo "PC: ERROR preparing iOS:"; tail -5 /w/prepare.log; finish; }
+# iOS 16's software HEVC does not give a HEIC's transparency: its default wallpaper came out as
+# the blue behind its shapes. As on the phone (tools/heicpng, GuestFiles.wallpapers) those pictures
+# become PNG, once: the one iOS starts with now, the others once iOS runs. The originals stay in
+# /w/wallpaper-heic, and PosterBoard takes the previews it made without the layers again.
+wallpapers() {
+  n=$(su -p u10234 -c "/ctl/heicpng '$1' 390w-844h /w/wallpaper-heic" 2>> /w/prepare.log | tail -1)
+  [ "${n:-0}" = 0 ] || find "/w/root/private/var/mobile/Library/Application Support/PRBPosterExtensionDataStore" \
+    -path '*/com.apple.WallpaperKit.CollectionsPoster/*' -name 'SNAPSHOT*' -type f -exec rm -f {} +
+}
+[ -x /ctl/heicpng ] && wallpapers "/w/root/Library/Wallpaper/Collections/iOS_16~iphone.wallpaperCollection"
 [ -f /w/boot.log ] && mv /w/boot.log /w/boot.previous.log
 # The PC's GPU, where the machine has it (gpu/host/pci_device.cpp); without it, or where it does
 # not start, the CPU draws.
@@ -79,6 +89,7 @@ if mount -t cgroup2 cgroup /sys/fs/cgroup && echo +cpu > /sys/fs/cgroup/cgroup.s
   first &
   echo $$ > /sys/fs/cgroup/back/cgroup.procs
 fi
+[ -x /ctl/heicpng ] && (sleep 120; for c in /w/root/Library/Wallpaper/Collections/*.wallpaperCollection; do wallpapers "$c"; done) &
 # "trace=NAME,NAME" on the kernel's command line: those programs' own logs, in boot.log.
 trace="$(arg trace)"; [ -n "$trace" ] && trace="--log trap --only $trace --guest-env OS_ACTIVITY_DT_MODE=1"
 su -p u10234 -c "ulimit -n 65536; cd /w; exec setsid /ctl/ikernel --root /w/root --panel-port 27042 --refresh $(arg hz) $gpu $power --system-env CA_DISABLE_DETACHED=1 $trace /sbin/launchd" > /w/boot.log 2>&1 &
