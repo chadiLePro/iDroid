@@ -83,17 +83,11 @@ void* ios16_dump_later(void*) {
 
 // The App Store and the daemons it asks for its catalogue, and the apps that end for want of
 // their app group's container, with the daemon that makes those.
-// What a screen recording goes through besides replayd: the media server's virtual display and the
-// window server that draws on it. Only their lines about it are kept (stderr_worth_logging).
-bool screen_logged(std::string_view path) {
-  return path.ends_with("/backboardd") || path == "/usr/sbin/mediaserverd";
-}
 bool failure_logged(std::string_view path) {
   return path.ends_with("/Shortcuts") || path.ends_with("/Books") ||
          path.ends_with("/SequoiaTranslator") || path.ends_with("/AppStore") || path.ends_with("/appstored") || path.ends_with("/amsaccountsd") ||
          path.ends_with("/itunesstored") || path == "/usr/libexec/idroid-daemon" ||
          path == "/usr/libexec/lsd" || path == "/usr/libexec/installd" ||
-         path == "/usr/libexec/replayd" ||  // screen recording
          path.ends_with("/healthd") || path.ends_with("/Fitness") || path.ends_with("/Health");
 }
 
@@ -102,7 +96,7 @@ void ios16_watch(const char* base, const char* path) {
   const bool display = !strcmp(base, "backboardd") || !strcmp(base, "SpringBoard");
   if (display) proc::g_stderr_to_log = true;  // their exceptions
   // Why the App Store shows no catalogue, or an app has no container: what they say (B_write).
-  if (failure_logged(path) || (screen_logged(path) && identity::phone())) {
+  if (failure_logged(path)) {
     proc::g_stderr_to_log = true;
     proc::g_stderr_errors = true;
   }
@@ -754,7 +748,6 @@ int guest_env(const char* gpath, const char** out) {
   // first throw call stack, on stderr (CFLog), which comes to this log (B_write).
   if (identity::os_major() < 17 && !identity::mac() &&
       (std::string_view(gpath).ends_with("/backboardd") || failure_logged(gpath) ||
-       (screen_logged(gpath) && identity::phone()) ||
        (log_on(Log::kMissing) &&
        (std::string_view(gpath).ends_with("/itunesstored") ||
        std::string_view(gpath).ends_with("/AppStore") ||
@@ -766,7 +759,7 @@ int guest_env(const char* gpath, const char** out) {
   {
     out[n++] = "CFLOG_FORCE_STDERR=1";
     // os_log's messages to stderr as well, as under a debugger.
-    if (!std::string_view(gpath).ends_with("/backboardd") || identity::phone()) out[n++] = "OS_ACTIVITY_DT_MODE=1";
+    if (!std::string_view(gpath).ends_with("/backboardd")) out[n++] = "OS_ACTIVITY_DT_MODE=1";
   }
   if (bluetooth::socket_path && bluetooth::daemon(gpath)) {
     out[n++] = bluetooth::kTransport;
