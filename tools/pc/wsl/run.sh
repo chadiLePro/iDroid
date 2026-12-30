@@ -18,7 +18,7 @@ qemu-system-aarch64 -M virt -cpu max,pauth-impdef=on -accel tcg,thread=multi,tb-
   -append "console=ttyAMA0 quiet mitigations=off panic=1 now=$(date +%s) hz=60" \
   -drive file=ios.img,format=raw,if=none,id=a,cache=writeback,discard=unmap -device virtio-blk-pci,drive=a \
   -device virtio-serial-pci -chardev socket,id=c,path=ctl.sock,server=on,wait=off -device virtconsole,chardev=c \
-  -netdev user,id=n,hostfwd=tcp:127.0.0.1:27042-:27042 -device virtio-net-pci,netdev=n < /dev/null 2> qemu.log
+  -netdev user,id=n,hostfwd=tcp:127.0.0.1:27042-:27042 -device virtio-net-pci,netdev=n,romfile= < /dev/null 2> qemu.log
 code=$?
 sleep 1; kill $web 2> /dev/null; pkill -x tail
 [ $code = 0 ] || tail -3 qemu.log

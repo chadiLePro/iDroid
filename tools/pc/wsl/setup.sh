@@ -29,7 +29,9 @@ PY
 echo "[4/4] Making the iOS disk..."
 chown -R -h 10234:10234 build/w
 rm -f ios.img.part; truncate -s 48G ios.img.part
-mkfs.ext4 -q -F -m 0 -N 2000000 -d build/w ios.img.part
+mkfs.ext4 -q -F -m 0 -N 2000000 -d build/w ios.img.part &
+while sleep 10; kill -0 $! 2> /dev/null; do echo "      $(( $(stat -c %b ios.img.part) / 2097152 )) of about 12 GB"; done
+wait $!
 mv ios.img.part ios.img
 rm -rf build fw
 echo "iOS is ready."
