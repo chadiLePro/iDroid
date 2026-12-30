@@ -60,7 +60,7 @@ struct Keyboard {
 };
 _Static_assert(sizeof(struct Keyboard) == 188, "a panel keyboard");
 
-static int g_link = -1;
+static int g_link = -1, g_keyboard = 0;
 
 static void give(const void* at, size_t n) {
   if (g_link >= 0 && send(g_link, at, n, MSG_NOSIGNAL) != (ssize_t)n) close(g_link), g_link = -1;
@@ -72,6 +72,22 @@ static void touch(uint32_t phase, float x, float y) {
 
 static void button(uint32_t usage, uint32_t down) {
   give(&(struct Record){.magic = kButton, .a = 0x0C, .b = usage, .c.u = down}, sizeof(struct Record));
+}
+
+// The keyboard is there only while it is typed on: with one, UIKit keeps a focus for its arrow
+// keys, for which SpringBoard goes over every view of the screen again and again. On an emulated
+// processor that took it seconds each time, with the picture and the touches standing still.
+enum { kKeyboardSeconds = 180 };
+static time_t g_keyed;
+static time_t now(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec;
+}
+static void keyboard(int there) {
+  g_keyboard = there;
+  give(&(struct Keyboard){.magic = kKeyboard, .slot = 0, .vendor = 0x0627, .product = 1, .flags = there ? 1 | 8 : 0,
+                          .uuid = "1d201d00-0000-4000-8000-000000000001", .name = "PC Keyboard"}, sizeof(struct Keyboard));
 }
 
 static void home_gesture(void) {
@@ -95,8 +111,11 @@ static void key(unsigned code, int value) {
   } else if (code == KEY_F2) button(0x30, (uint32_t)value);
   else if (code == KEY_F3) button(0xEA, (uint32_t)value);
   else if (code == KEY_F4) button(0xE9, (uint32_t)value);
-  else if (code < 256 && kUsages[code])
+  else if (code < 256 && kUsages[code]) {
+    if (!g_keyboard) keyboard(1);
+    g_keyed = now();
     give(&(struct Record){.magic = kKey, .a = 0, .b = 7, .c.u = kUsages[code], .d.u = (uint32_t)value}, sizeof(struct Record));
+  }
 }
 
 static void dial(int port) {
@@ -109,8 +128,7 @@ static void dial(int port) {
   }
   // No pictures the GPU's window shows itself; the others are read and dropped.
   give(&(struct Record){.magic = kNoGpu, .a = 1}, sizeof(struct Record));
-  give(&(struct Keyboard){.magic = kKeyboard, .slot = 0, .vendor = 0x0627, .product = 1, .flags = 1 | 8,
-                          .uuid = "1d201d00-0000-4000-8000-000000000001", .name = "PC Keyboard"}, sizeof(struct Keyboard));
+  g_keyboard = 0;
 }
 
 int main(int argc, char** argv) {
@@ -139,7 +157,8 @@ int main(int argc, char** argv) {
       held = 0;
     }
     p[0] = (struct pollfd){g_link, POLLIN, 0};
-    if (poll(p, (nfds_t)n, g_link < 0 ? 500 : -1) < 0) continue;
+    if (poll(p, (nfds_t)n, g_link < 0 ? 500 : g_keyboard ? 5000 : -1) < 0) continue;
+    if (g_keyboard && now() - g_keyed > kKeyboardSeconds) keyboard(0);
     if (p[0].revents) {
       const ssize_t k = recv(g_link, drop, sizeof drop, MSG_DONTWAIT);
       if (k == 0 || (k < 0 && errno != EAGAIN && errno != EINTR)) close(g_link), g_link = -1;
