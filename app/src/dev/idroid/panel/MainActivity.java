@@ -161,6 +161,8 @@ public class MainActivity extends Activity {
         return wm != null ? wm.getDefaultDisplay() : null;
     }
 
+    private String lastRefreshSaid;
+
     private void syncDisplayRefreshRate() {
         syncDisplayRefreshRate(currentDisplay());
     }
@@ -179,6 +181,14 @@ public class MainActivity extends Activity {
         if (Device.current(this) == Device.PHONE) {
             float held = !capped ? 0f : modeHz > 0f && liveHz > 0f ? Math.min(modeHz, liveHz) : Math.max(modeHz, liveHz);
             BatteryLink.screenHz(this, Math.round(held));
+        }
+        int wantedHz = panel != null ? panel.wantedHz() : 0;
+        String said = "mode " + modeHz + " live " + liveHz + " asked " + wantedHz + (powerSave ? ", battery saver" : "")
+                + ", thermal " + thermalStatus;
+        if (!said.equals(lastRefreshSaid)) android.util.Log.i("iDroidDisplay", "screen: " + (lastRefreshSaid = said));
+        if (Device.current(this) == Device.PHONE && Gpu.cpuOnlySystem(this)) {
+            modeHz = RefreshRule.paceHz(capped, modeHz, wantedHz);
+            liveHz = RefreshRule.paceHz(capped, liveHz, wantedHz);
         }
         boolean unchanged = hasSyncedRefresh
                 && displayId == lastRefreshDisplayId
@@ -473,6 +483,8 @@ public class MainActivity extends Activity {
         };
         Kernel.onEnd = end;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // The screen's rate is the picture's (PanelView.applyRate), not lowered to save power as it stands still.
+        if (Build.VERSION.SDK_INT >= 35) getWindow().setFrameRatePowerSavingsBalanced(false);
         // The whole screen, under the system bars and around a camera cutout, as the
         // phone's own panel goes around its.
         if (Build.VERSION.SDK_INT >= 28) configureDisplayCutout();

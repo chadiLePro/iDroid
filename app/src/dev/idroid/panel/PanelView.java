@@ -2020,6 +2020,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return pm != null && pm.isPowerSaveMode();
     }
 
+    /** The rate asked of Android now; 0 until iOS has said its own. */
+    int wantedHz() {
+        return effectiveHz(saverOn);
+    }
+
     /** The rate to ask for now: `requestedHz`, capped at the saver rate (60 Hz) under saver. */
     private int effectiveHz(boolean saver) {
         if (!saver) return requestedHz;

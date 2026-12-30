@@ -279,6 +279,7 @@ jobs:
             app/src/dev/idroid/panel/LockCode.java tests/android/LockCodeTest.java \
             app/src/dev/idroid/panel/LowPowerRule.java tests/android/LowPowerRuleTest.java \
             app/src/dev/idroid/panel/ClipboardRule.java tests/android/ClipboardRuleTest.java \
+            app/src/dev/idroid/panel/RefreshRule.java tests/android/RefreshRuleTest.java \
             app/src/dev/idroid/panel/BatteryHealth.java tests/android/BatteryHealthTest.java \
             app/src/dev/idroid/panel/ColorTransformState.java tests/android/ColorTransformStateTest.java \
             app/src/dev/idroid/panel/CellularMapping.java tests/android/CellularMappingTest.java \
@@ -295,7 +296,7 @@ jobs:
                      CameraSelectionTest CameraLensGeometryTest CameraFlashTest \
                      PenStateTest \
                      BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest CameraMeteringTest ExitSummaryTest HapticDetectorTest RichTapWorkerTest NetworkReportTest \
-                     UpdateSiteTest UpdateFeedTest UpdateVersionTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest BatteryPromptTest LockScreenTest LockCodeTest LowPowerRuleTest ClipboardRuleTest BatteryHealthTest ColorTransformStateTest CellularMappingTest StepTotalTest BluetoothSbcTest BluetoothRfcommTest PinTest AndroidFolderStreamTest; do
+                     UpdateSiteTest UpdateFeedTest UpdateVersionTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest BatteryPromptTest LockScreenTest LockCodeTest LowPowerRuleTest ClipboardRuleTest RefreshRuleTest BatteryHealthTest ColorTransformStateTest CellularMappingTest StepTotalTest BluetoothSbcTest BluetoothRfcommTest PinTest AndroidFolderStreamTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done
           # Against small stand-ins for Android's classes, which are kept out of the other tests.
