@@ -32,8 +32,7 @@ import java.security.GeneralSecurityException;
 /**
  * The lock on iDroid's window: a code of iDroid's own, and the phone's fingerprint or face.
  *
- * It is Android's side alone. iOS has no passcode here (the kernel's AppleKeyStore keeps no
- * keybag secret), and a half-kept one shut its apps out of their own files. The window is a
+ * It is Android's side alone; iOS's own passcode is another (IosPasscode). The window is a
  * dialog over the panel, so touches, keys and focus stop at it, and it is put up as the user
  * leaves, so that the way back never shows iOS first. Who forgets the code has the phone's own
  * lock: iOS's data is never at stake.
@@ -45,6 +44,7 @@ final class AppLock {
 
     // This process's: a new one starts locked.
     private static boolean open;
+    private static long sensorAt;  // when the sensor last opened the window
     private static long leftAt;
     private static boolean screenWentOff;
 
@@ -59,6 +59,11 @@ final class AppLock {
     AppLock(Activity activity, Runnable changed) {
         this.activity = activity;
         this.changed = changed;
+    }
+
+    /** The sensor opened the window a moment ago. */
+    static boolean sensorSaidYes(long now) {
+        return sensorAt != 0 && now - sensorAt < 5000;
     }
 
     boolean locked() {
@@ -176,16 +181,20 @@ final class AppLock {
         if (prompt != null || !biometricWanted(activity) || !biometricReady(activity)) return;
         prompt = new CancellationSignal();
         CancellationSignal mine = prompt;
-        ask(activity, false, mine, () -> { if (prompt == mine) prompt = null; unlocked(); },
+        ask(activity, R.string.app_lock_prompt, false, mine, () -> {
+            if (prompt == mine) prompt = null;
+            sensorAt = SystemClock.elapsedRealtime();
+            unlocked();
+        },
                 () -> { if (prompt == mine) prompt = null; });
     }
 
     /** The phone's fingerprint or face, or (credential) its own PIN, pattern or password. */
     @SuppressWarnings("deprecation")
-    private static void ask(Activity a, boolean credential, CancellationSignal cancel, Runnable yes, Runnable no) {
+    static void ask(Activity a, int title, boolean credential, CancellationSignal cancel, Runnable yes, Runnable no) {
         if (Build.VERSION.SDK_INT < 29) { no.run(); return; }
         try {
-            BiometricPrompt.Builder b = new BiometricPrompt.Builder(a).setTitle(a.getString(R.string.app_lock_prompt))
+            BiometricPrompt.Builder b = new BiometricPrompt.Builder(a).setTitle(a.getString(title))
                     .setConfirmationRequired(false);
             if (credential) {
                 if (Build.VERSION.SDK_INT >= 30)
@@ -213,7 +222,7 @@ final class AppLock {
         before.run();
         // Taking the phone's lock away asked for it: with none left there is nothing to ask.
         if (!phoneSecure(a)) yes.run();
-        else ask(a, true, new CancellationSignal(), yes, () -> { });
+        else ask(a, R.string.app_lock_prompt, true, new CancellationSignal(), yes, () -> { });
     }
 
     /** Tries a code off the main thread (it is stretched), counting the wrong ones. */

@@ -7,8 +7,8 @@ package dev.idroid.panel;
  * screen turns off, and wakes to its own Cover Sheet when they return, so dismissing it
  * plays iOS's own unlock animation. fwprep clears SBDontLockEver at boot prep where
  * Settings asks for it (Kernel, GuestFiles); PanelView presses the guest side button on
- * leaving and returning, reconciled by LockGate below. There is no guest passcode, so
- * this is not protection; Android's lock is.
+ * leaving and returning, reconciled by LockGate below. Without a guest passcode
+ * (IosPasscode) this is not protection; Android's lock is.
  *
  * This class is the timing alone, so it can be tested without Android. PanelView owns
  * the button and the panel's power reports.

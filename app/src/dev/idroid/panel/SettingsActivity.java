@@ -2198,6 +2198,7 @@ public final class SettingsActivity extends Activity {
                     (button, checked) -> panelPrefs.edit()
                             .putBoolean(LockScreen.LOCK_PREF, checked).apply());
         }
+        if (IosPasscode.available(this)) iosPasscodeRows(group(null));
         appLockRows(group(null));
         g = group(getString(R.string.panel_brightness));
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);
@@ -4425,6 +4426,95 @@ public final class SettingsActivity extends Activity {
         if (AppLock.biometricReady(this))
             ui.switchRow(g, getString(R.string.app_lock_bio), getString(R.string.app_lock_bio_detail),
                     AppLock.biometricWanted(this), (button, checked) -> AppLock.setBiometric(this, checked));
+    }
+
+    /** iOS's own passcode (IosPasscode): allowed or not, the phone's sensor for it, and the way out. */
+    private void iosPasscodeRows(LinearLayout g) {
+        boolean set = IosPasscode.set(this);
+        ui.switchRow(g, getString(R.string.ios_passcode_title), getString(R.string.ios_passcode_detail),
+                IosPasscode.wanted(this), (button, checked) -> {
+                    if (checked == IosPasscode.wanted(this)) return;
+                    if (checked && !AppLock.phoneSecure(this)) {
+                        Dialogs.builder(this).setTitle(R.string.ios_passcode_title).setMessage(R.string.ios_passcode_need)
+                                .setPositiveButton(android.R.string.ok, null).show();
+                        button.post(this::render);
+                    } else if (!checked && IosPasscode.set(this)) {
+                        removeIosPasscode(() -> IosPasscode.want(this, false));
+                    } else {
+                        IosPasscode.want(this, checked);
+                        button.post(this::render);
+                        offerPasscodeRestart(null);
+                    }
+                });
+        if (!set) return;
+        if (AppLock.biometricReady(this) || IosPasscode.saved(this))
+            ui.switchRow(g, getString(R.string.ios_passcode_bio), getString(R.string.ios_passcode_bio_detail),
+                    IosPasscode.saved(this), (button, checked) -> {
+                        if (checked == IosPasscode.saved(this)) return;
+                        if (checked) IosPasscode.owner(this, this::askIosPasscode, this::render);
+                        else IosPasscode.forget(this);
+                    });
+        row(g, getString(R.string.ios_passcode_remove), getString(R.string.ios_passcode_remove_detail),
+                v -> removeIosPasscode(() -> { }));
+    }
+
+    /** The owner of the phone gives iOS's passcode once, for the sensor to enter from then on. */
+    private void askIosPasscode() {
+        EditText edit = new EditText(this);
+        edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        edit.setSaveEnabled(false);
+        edit.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        Dialogs.builder(this).setTitle(R.string.ios_passcode_enter).setView(edit)
+                .setOnCancelListener(d -> render())
+                .setNegativeButton(android.R.string.cancel, (d, w) -> render())
+                .setPositiveButton(android.R.string.ok, (d, w) -> {
+                    String code = edit.getText().toString();
+                    android.content.Context app = getApplicationContext();
+                    new Thread(() -> {
+                        boolean right = IosPasscode.save(app, code);
+                        runOnUiThread(() -> {
+                            if (!right) android.widget.Toast.makeText(app, R.string.ios_passcode_wrong,
+                                    android.widget.Toast.LENGTH_LONG).show();
+                            if (!isFinishing() && !isDestroyed()) render();
+                        });
+                    }, "ios-passcode").start();
+                }).show();
+    }
+
+    /** Takes iOS's passcode away for the owner of the phone. `also` runs with it, once iOS has stopped. */
+    private void removeIosPasscode(Runnable also) {
+        Runnable yes = () -> offerPasscodeRestart(() -> {
+            if (IosPasscode.remove(this)) also.run();
+            else runOnUiThread(() -> android.widget.Toast.makeText(getApplicationContext(), R.string.ios_passcode_failed,
+                    android.widget.Toast.LENGTH_LONG).show());
+        });
+        // Not without the phone's own lock: anyone who holds it could take the passcode away.
+        if (AppLock.phoneSecure(this)) IosPasscode.owner(this, yes, this::render);
+        else {
+            Dialogs.builder(this).setTitle(R.string.ios_passcode_title).setMessage(R.string.ios_passcode_need)
+                    .setPositiveButton(android.R.string.ok, null).show();
+            body.post(this::render);
+        }
+    }
+
+    /** Restarts iOS; `stopped` (off the main thread) runs between, and only with a restart. */
+    private void offerPasscodeRestart(Runnable stopped) {
+        Dialogs.builder(this).setTitle(R.string.ios_passcode_restart).setMessage(R.string.ios_passcode_restart_detail)
+                .setOnCancelListener(d -> render())
+                .setNegativeButton(R.string.update_later, (d, w) -> render())
+                .setPositiveButton(android.R.string.ok, (d, w) -> {
+                    android.content.Context app = getApplicationContext();
+                    new Thread(() -> {
+                        Kernel.restart(app);
+                        if (stopped != null) stopped.run();
+                        runOnUiThread(() -> {
+                            startActivity(new android.content.Intent(app, MainActivity.class)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                                            | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
+                            finish();
+                        });
+                    }, "restart guest").start();
+                }).show();
     }
 
     private LinearLayout group(String heading) {

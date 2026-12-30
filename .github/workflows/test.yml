@@ -281,6 +281,7 @@ jobs:
             app/src/dev/idroid/panel/ClipboardRule.java tests/android/ClipboardRuleTest.java \
             app/src/dev/idroid/panel/RefreshRule.java tests/android/RefreshRuleTest.java \
             app/src/dev/idroid/panel/AudioCushion.java tests/android/AudioCushionTest.java \
+            app/src/dev/idroid/panel/PasscodeRecord.java tests/android/PasscodeRecordTest.java \
             app/src/dev/idroid/panel/BatteryHealth.java tests/android/BatteryHealthTest.java \
             app/src/dev/idroid/panel/ColorTransformState.java tests/android/ColorTransformStateTest.java \
             app/src/dev/idroid/panel/CellularMapping.java tests/android/CellularMappingTest.java \
@@ -297,7 +298,7 @@ jobs:
                      CameraSelectionTest CameraLensGeometryTest CameraFlashTest \
                      PenStateTest \
                      BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest CameraMeteringTest ExitSummaryTest HapticDetectorTest RichTapWorkerTest NetworkReportTest \
-                     UpdateSiteTest UpdateFeedTest UpdateVersionTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest BatteryPromptTest LockScreenTest LockCodeTest LowPowerRuleTest ClipboardRuleTest RefreshRuleTest AudioCushionTest BatteryHealthTest ColorTransformStateTest CellularMappingTest StepTotalTest BluetoothSbcTest BluetoothRfcommTest PinTest AndroidFolderStreamTest; do
+                     UpdateSiteTest UpdateFeedTest UpdateVersionTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest BatteryPromptTest LockScreenTest LockCodeTest LowPowerRuleTest ClipboardRuleTest RefreshRuleTest AudioCushionTest PasscodeRecordTest BatteryHealthTest ColorTransformStateTest CellularMappingTest StepTotalTest BluetoothSbcTest BluetoothRfcommTest PinTest AndroidFolderStreamTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done
           # Against small stand-ins for Android's classes, which are kept out of the other tests.

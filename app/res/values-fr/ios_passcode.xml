@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ios_passcode_title">Code iOS</string>
+    <string name="ios_passcode_detail">Permet de définir un code dans iOS : Réglages › Face ID et code. iOS se verrouille alors quand vous quittez iDroid ou que l’écran s’éteint. Il protège l’écran et les apps d’iOS ; les fichiers d’iOS sur ce téléphone ne sont pas chiffrés avec lui. Un démarrage sans échec d’iOS ne le demande pas.</string>
+    <string name="ios_passcode_need">Configurez d’abord un verrouillage d’écran sur votre téléphone : il sert si vous oubliez le code iOS.</string>
+    <string name="ios_passcode_restart">Redémarrer iOS maintenant ?</string>
+    <string name="ios_passcode_restart_detail">Le changement prend effet au prochain démarrage d’iOS. Enregistrez d’abord votre travail dans iOS.</string>
+    <string name="ios_passcode_bio">Déverrouiller iOS avec l’empreinte ou le visage du téléphone</string>
+    <string name="ios_passcode_bio_detail">C’est le capteur de votre téléphone, pas le Face ID d’Apple. Quand Android vous reconnaît, iDroid saisit votre code dans iOS. Les apps dans iOS demandent le code à la place.</string>
+    <string name="ios_passcode_enter">Saisissez votre code iOS</string>
+    <string name="ios_passcode_wrong">Ce n’est pas le code iOS</string>
+    <string name="ios_passcode_prompt">Déverrouiller iOS</string>
+    <string name="ios_passcode_owner">Confirmez que ce téléphone est le vôtre</string>
+    <string name="ios_passcode_remove">Supprimer le code iOS</string>
+    <string name="ios_passcode_remove_detail">Si vous l’avez oublié. Demande le verrouillage de votre téléphone et redémarre iOS. Vos apps et données restent.</string>
+    <string name="ios_passcode_failed">Le code n’a pas pu être supprimé</string>
+</resources>

@@ -533,6 +533,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     bluetooth.reconcile();
                     LowPower.update(this);
+                    iosScreen();
                     ClipboardSync.entered(this);
                     if (device == Device.PHONE) {
                         watchReadyBoot = boot;
@@ -591,6 +592,12 @@ public class MainActivity extends Activity {
     }
 
     private ShizukuStart shizuku;
+    /** iOS's screen, or iDroid's window, is another: its passcode may be asked for (IosPasscode). */
+    void iosScreen() {
+        if (!phone || panel == null) return;
+        IosPasscode.screen(this, panel.isPanelOn(), !resumed || (appLock != null && appLock.locked()));
+    }
+
     private AppLock appLock;  // iDroid's own code, fingerprint or face (none on the watch)
 
     private Dialogs.Modal batteryDialog;
@@ -1260,7 +1267,7 @@ public class MainActivity extends Activity {
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener
             lockPrefChanged = (prefs, key) -> {
                 if (!LockScreen.LOCK_PREF.equals(key)) return;
-                if (prefs.getBoolean(LockScreen.LOCK_PREF, false)) registerLockReceiver();
+                if (lockScreen()) registerLockReceiver();
                 else {
                     unregisterLockReceiver();
                     if (panel != null) panel.cancelGuestLock();
@@ -1269,8 +1276,7 @@ public class MainActivity extends Activity {
 
     /** Settings asks for iOS's own Lock Screen on leaving and returning. */
     private boolean lockScreen() {
-        return phone && getSharedPreferences("panel", MODE_PRIVATE)
-                .getBoolean(LockScreen.LOCK_PREF, false);
+        return phone && IosPasscode.lockScreen(this);
     }
 
     /**
@@ -1635,6 +1641,7 @@ public class MainActivity extends Activity {
         bluetooth.focus(resumed && hasFocus && !isInPictureInPictureMode());
         if (hasFocus) {
             GuestClipboard.onPanelFocus(this);
+            iosScreen();
             ClipboardSync.entered(this);
         } else ClipboardSync.left(this);
         inputFocus(panelHasFocus() && resumed && !isInPictureInPictureMode());
@@ -2068,6 +2075,7 @@ public class MainActivity extends Activity {
         if (timerWake != null) { timerWake.stop(); timerWake = null; }
         started = false;
         if (appLock != null) appLock.stopped();
+        if (phone) IosPasscode.left();
         if (passwordWarning != null) {
             passwordWarning.dismiss();
             passwordWarning = null;

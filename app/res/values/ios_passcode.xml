@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ios_passcode_title">iOS passcode</string>
+    <string name="ios_passcode_detail">Lets you set a passcode in iOS: Settings › Face ID &amp; Passcode. iOS then locks itself when you leave iDroid or the screen turns off. It protects iOS\'s screen and apps; iOS\'s files on this phone are not encrypted with it. A safe start of iOS does not ask for it.</string>
+    <string name="ios_passcode_need">Set up a screen lock on your phone first: it is what helps if you forget the iOS passcode.</string>
+    <string name="ios_passcode_restart">Restart iOS now?</string>
+    <string name="ios_passcode_restart_detail">The change starts with the next start of iOS. Save your work in iOS first.</string>
+    <string name="ios_passcode_bio">Unlock iOS with this phone\'s fingerprint or face</string>
+    <string name="ios_passcode_bio_detail">This is your phone\'s own sensor, not Apple\'s Face ID. When Android recognizes you, iDroid types your passcode into iOS. Apps in iOS ask for the passcode instead.</string>
+    <string name="ios_passcode_enter">Enter your iOS passcode</string>
+    <string name="ios_passcode_wrong">This is not the iOS passcode</string>
+    <string name="ios_passcode_prompt">Unlock iOS</string>
+    <string name="ios_passcode_owner">Confirm that this is your phone</string>
+    <string name="ios_passcode_remove">Remove the iOS passcode</string>
+    <string name="ios_passcode_remove_detail">If you forgot it. Asks for your phone\'s own lock and restarts iOS. Your apps and data stay.</string>
+    <string name="ios_passcode_failed">The passcode could not be removed</string>
+</resources>

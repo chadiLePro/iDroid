@@ -19,6 +19,7 @@
 #include "amfi.h"
 #include "avc.h"
 #include "battery.h"
+#include "passcode.h"
 #include "bluetooth.h"
 #include "bluetooth_audio.h"
 #include "cellular.h"
@@ -386,6 +387,10 @@ int main(int argc, char** argv) {
   }
   iokit::init_panel_power();
   battery::init();  // before the first fork: every guest process reads the same report
+  if (identity::phone() && identity::os_major() == 16) {
+    passcode::init(path::root());
+    aks::g_passcode_set = passcode::is_set;
+  }
   cellular::init();  // the same for the phone's SIM cards
   sensors::init();  // the same for location fixes
   wifi::init();

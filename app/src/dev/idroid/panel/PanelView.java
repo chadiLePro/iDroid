@@ -1990,6 +1990,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             panelKnown = true;
             keepScreenOn(panelOn);
             reconcileGuestLock();
+            if (getContext() instanceof MainActivity) ((MainActivity) getContext()).iosScreen();
         });
     }
 

@@ -551,10 +551,12 @@ inline bool is_supported_acl_op(DerView k) {
 
 // Validates a keybag protection class before use. Rejects values outside 32-bit unsigned range
 // and refuses key_class_akpu (WhenPasscodeSetThisDeviceOnly, with or without generation bits)
-// on a device without a passcode.
+// on a device without a passcode (g_passcode_set, where the system can have one).
+inline bool (*g_passcode_set)() = nullptr;
 inline int32_t check_key_class(int64_t key_class, int32_t range_err) {
   if (key_class < 0 || key_class > 0xffffffffll) return range_err;
-  if ((static_cast<uint32_t>(key_class) & 0x1fu) == kKeyClassAkpu) return kReturnNotFound;
+  if ((static_cast<uint32_t>(key_class) & 0x1fu) == kKeyClassAkpu && !(g_passcode_set && g_passcode_set()))
+    return kReturnNotFound;
   return kReturnSuccess;
 }
 

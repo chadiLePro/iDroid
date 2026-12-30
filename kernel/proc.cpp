@@ -3,6 +3,7 @@
 #include "proc.h"
 
 #include "battery.h"
+#include "passcode.h"
 #include "bluetooth.h"
 #include "bluetooth_audio.h"
 #include "bsd_aio.h"
@@ -147,6 +148,7 @@ pid_t fork_guest(int32_t inherit_shm_child_pid = 0) {
   loader::stop_cache_prefetch();
   mig::before_fork();
   battery::before_fork();
+  passcode::before_fork();
   hostlink::battery_before_fork();
   hostlink::volume_before_fork();
   torch::before_fork();
@@ -170,6 +172,7 @@ pid_t fork_guest(int32_t inherit_shm_child_pid = 0) {
     torch::after_fork(false);
     hostlink::volume_after_fork(false);
     hostlink::battery_after_fork(false);
+    passcode::after_fork(false);
     battery::after_fork(false);
     mig::after_fork(false);
     errno = ENOMEM;
@@ -222,6 +225,7 @@ pid_t fork_guest(int32_t inherit_shm_child_pid = 0) {
   torch::after_fork(child == 0);
   hostlink::volume_after_fork(child == 0);
   hostlink::battery_after_fork(child == 0);
+  passcode::after_fork(child == 0);
   battery::after_fork(child == 0);
   mig::after_fork(child == 0);
   errno = saved_errno;

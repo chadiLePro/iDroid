@@ -39,6 +39,7 @@
 #include "acm_password.h"
 #include "amfi.h"
 #include "battery.h"
+#include "passcode.h"
 #include "bluetooth.h"
 #include "carplay_touch.h"
 #include "commpage.h"
@@ -2492,6 +2493,13 @@ struct AcmState {
   acm::SharedContexts contexts;
 };
 AcmState* g_acm;
+// iOS 16 on the phone can have a passcode, where the app allows one (kernel/passcode.h).
+bool ios16_passcode() { return identity::phone() && identity::os_major() == 16 && passcode::allowed(); }
+// Whether the context a credential manager's request names has the passcode, checked.
+bool acm_passcode(const std::string& request) {
+  shm::Hold hold(g_acm->lock);
+  return g_acm->contexts.has_passcode(request.data(), request.size(), proc::self_pid());
+}
 struct NotificationHeader {
   uint32_t size, type;
   uint64_t refs[8];
@@ -7173,6 +7181,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         out.ports.push_back(0);
         return true;
       }
+      if (node >= 0 && ios16_passcode() && type == "IOGeneralInterest" && conforms(g_nodes[node], "AppleKeyStore")) {
+        out.reply_notifier = passcode::add_interest(rq.ports[0], refs, static_cast<uint64_t>(node));
+        if (!out.reply_notifier) { out.ret = kIOReturnBadArgument; return true; }
+        out.ports.push_back(0);  // as the battery's, below
+        return true;
+      }
       if (node >= 0 && node == g_battery && type == "IOGeneralInterest") {
         battery::Report rep{};
         int64_t fc = 0;
@@ -7804,7 +7818,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       // a password's length.
       const bool credential = cls == "AppleCredentialManager";
       const bool redact_body = (cls == "AppleKeyStore" &&
-                                (selector == 10 || selector == 11 || selector == 43)) ||
+                                (selector == 10 || selector == 11 || selector == 42 || selector == 43)) ||
                                credential;
       if (log_on(Log::kMissing) && !gpu_call && !frame_call) {
         if (!redact_body) {
@@ -8388,7 +8402,37 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // aks_get_lock_state(handle) -> keybag state bits: locked 1, no passcode set 2,
         // has been unlocked since boot 4. A phone without a passcode: its keybag is open
         // from boot on (what waits for "first unlock" goes ahead).
-        oscal[0] = 2 | 4;
+        uint32_t flags = 0;
+        passcode::state(&flags, nullptr);
+        oscal[0] = flags;
+      } else if (cls == "AppleKeyStore" && ios16_passcode() && (selector == 8 || selector == 32)) {
+        // aks_lock_device(handle), at once and after the grace period: there is none here.
+        passcode::lock();
+      } else if (cls == "AppleKeyStore" && ios16_passcode() && selector == 9) {
+        // aks_unlock_device(handle, passcode, its size): the passcode is in the caller's memory.
+        uint8_t code[passcode::kMaxLength];
+        if (scalars.size() != 3 || scalars[2] > sizeof code ||
+            (scalars[2] && !trap::copy_in(code, scalars[1], scalars[2]))) {
+          out.ret = kIOReturnBadArgument;
+          return true;
+        }
+        const auto r = passcode::check(code, scalars[2], true);
+        aks::crypto::secure_zero(code, sizeof code);
+        if (r != passcode::Result::kOk) { out.ret = kIOReturnNotPermitted; return true; }
+      } else if (cls == "AppleKeyStore" && ios16_passcode() && selector == 42) {
+        // aks_verify_password(handle; the passcode, a credential context): a right one is noted
+        // in the context, which then satisfies the policies a passcode does (below, 0x03).
+        passcode::Verify v;
+        if (!passcode::parse_verify(reinterpret_cast<const uint8_t*>(inband.data()), inband.size(), v)) {
+          out.ret = kIOReturnBadArgument;
+          return true;
+        }
+        const auto r = passcode::check(v.code, v.length, false);
+        if (r != passcode::Result::kOk) { out.ret = kIOReturnNotPermitted; return true; }
+        if (v.context && passcode::is_set()) {
+          shm::Hold hold(g_acm->lock);
+          if (!g_acm->contexts.set_passcode(v.context, true)) logf("iokit: a passcode for a context that is not here");
+        }
       } else if (cls == "AppleKeyStore" && selector == 10) {
         // aks_wrap_key(handle, class, [flags]; inband=key) -> wrapped key, class.
         const int32_t handle = !scalars.empty() ? static_cast<int32_t>(scalars[0]) : 0;
@@ -8415,13 +8459,32 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         inband_out = static_cast<uint32_t>(plain.size());
         obytes.assign(plain.begin(), plain.end());
         aks::crypto::secure_zero(plain.data(), plain.size());
+      } else if (cls == "AppleKeyStore" && ios16_passcode() && selector == 15 && scalars.size() == 11 &&
+                 !strcmp(g_exe_path, "/usr/libexec/keybagd")) {
+        // aks_change_secret_se(handle, u32, u8, old, size, new, size, ...) of the system keybag,
+        // which keybagd alone has: a passcode set, changed, or (no new one) turned off. A
+        // backup's bag, which another program changes, does not come here.
+        uint8_t old_code[passcode::kMaxLength], code[passcode::kMaxLength];
+        if (scalars[4] > sizeof old_code || scalars[6] > sizeof code ||
+            (scalars[4] && !trap::copy_in(old_code, scalars[3], scalars[4])) ||
+            (scalars[6] && !trap::copy_in(code, scalars[5], scalars[6]))) {
+          out.ret = kIOReturnBadArgument;
+          return true;
+        }
+        const auto r = passcode::change(old_code, scalars[4], code, scalars[6]);
+        aks::crypto::secure_zero(old_code, sizeof old_code);
+        aks::crypto::secure_zero(code, sizeof code);
+        if (r != passcode::Result::kOk) {
+          out.ret = r == passcode::Result::kError ? kIOReturnNoResources : kIOReturnNotPermitted;
+          return true;
+        }
+        // The changed keybag's handle: keybagd saves it, makes it the system's (selector 5) and
+        // lets it go (4). It takes the old one's for a failure.
+        if (scalar_out) oscal[0] = static_cast<uint32_t>(scalars[0]) + 1;
       } else if (cls == "AppleKeyStore" && selector == 15 && identity::os_major() < 17 && !identity::mac() &&
                  scalars.size() == 11 && scalars[6] != 0) {
-        // aks_change_secret_se(handle, u8, u32, old, size, new, size, ...) of iOS 16 with a new
-        // secret: a passcode. The keybag here never has one (selectors 7, 17 and 35 say so),
-        // and an answer of success leaves the system half with a passcode and half without.
-        // Refused, Settings says that it could not be set. An empty one (off) goes through.
-        logf("iokit: a passcode is refused: this keybag has none");
+        // The same for a keybag other than the system's: none is kept here to have a secret.
+        logf("iokit: a keybag's secret is refused");
         out.ret = kIOReturnNotPermitted;
         return true;
       } else if (cls == "AppleKeyStore" && (selector == 17 || selector == 35)) {
@@ -8432,14 +8495,15 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // aks_get_device_state(handle) returns a DER SET of key/value SEQUENCEs.
         // MobileKeyBag reads the integer "sls" as the device lock state. On a device
         // without a passcode that state is 3 (disabled), distinct from selector 7's flags.
-        constexpr uint8_t state[] = {0x31, 10, 0x30, 8, 0x0c, 3, 's', 'l', 's', 0x02, 1, 3};
+        std::vector<uint8_t> state;
+        passcode::state(nullptr, &state);
         if (scalars.size() != 1 || !inband.empty() || scalar_out != 0) {
           out.ret = kIOReturnBadArgument;
           return true;
         }
-        if (inband_out < sizeof state) { out.ret = kIOReturnNoSpace; return true; }
-        inband_out = sizeof state;
-        memcpy(obytes.data(), state, sizeof state);
+        if (inband_out < state.size()) { out.ret = kIOReturnNoSpace; return true; }
+        inband_out = static_cast<uint32_t>(state.size());
+        memcpy(obytes.data(), state.data(), state.size());
       } else if (cls == "AppleKeyStore" && selector == 43) {
         // aks_ref_key_* multiplexer: scalar[0] is the keybag handle, input struct is a DER
         // dictionary with operation "o", output struct (often 32 KiB OOL) is DER-encoded.
@@ -8677,6 +8741,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               break;
             }
             case 0x05: case 0x06: case 0x09:
+              // Taking credentials away takes the checked passcode too.
+              if (inband[4] != 0x05 && !identity::mac() && inband.size() >= acm::kPrefixSize) {
+                shm::Hold hold(g_acm->lock);
+                g_acm->contexts.set_passcode(inband.data() + acm::kHeaderSize, false);
+              }
               inband_out = 0;
               break;
             case 0x16:  // a Mac's coreauthd sends it around a password, and reads nothing back
@@ -8754,10 +8823,21 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 out.ret = kIOReturnUnsupported;
                 return true;
               }
-              if (inband_out < sizeof acm::kUnsatisfiedPasscode) { out.ret = kIOReturnNoSpace; return true; }
-              inband_out = sizeof acm::kUnsatisfiedPasscode;
+              const uint32_t* words = acm::kUnsatisfiedPasscode;
+              uint32_t bytes = static_cast<uint32_t>(sizeof acm::kUnsatisfiedPasscode);
+              if (ios16_passcode() && passcode::is_set()) {
+                if (!acm::passcode_policy(inband.data(), inband.size())) {
+                  words = acm::kUnsatisfiedEmpty;
+                  bytes = static_cast<uint32_t>(sizeof acm::kUnsatisfiedEmpty);
+                } else if (acm_passcode(inband)) {
+                  words = acm::kSatisfiedEmpty;
+                  bytes = static_cast<uint32_t>(sizeof acm::kSatisfiedEmpty);
+                }
+              }
+              if (inband_out < bytes) { out.ret = kIOReturnNoSpace; return true; }
+              inband_out = bytes;
               obytes.assign(inband_out, 0);
-              memcpy(obytes.data(), acm::kUnsatisfiedPasscode, inband_out);
+              memcpy(obytes.data(), words, inband_out);
               break;
             }
             case 0x0b: case 0x20: {
@@ -8770,7 +8850,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               }
               const uint32_t* words = acm::kUnsatisfiedPasscode;
               uint32_t bytes = static_cast<uint32_t>(sizeof acm::kUnsatisfiedPasscode);
-              if (verdict == acm::AclVerdict::kSatisfied) {
+              if (verdict == acm::AclVerdict::kSatisfied ||
+                  (verdict == acm::AclVerdict::kUnsatisfiedPasscode && ios16_passcode() &&
+                   acm::passcode_constraint(inband.data(), inband.size()) && acm_passcode(inband))) {
                 words = acm::kSatisfiedEmpty;
                 bytes = static_cast<uint32_t>(sizeof acm::kSatisfiedEmpty);
               } else if (verdict == acm::AclVerdict::kUnsatisfiedDenied) {

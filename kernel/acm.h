@@ -34,6 +34,7 @@ class SharedContexts {
     bool exported;
     bool ready;
     uint8_t empty_types;
+    bool passcode;  // the device's passcode was checked for this context (iokit.cpp, selector 42)
     uint8_t bytes[kSeedSize];
   };
   Entry slots[1024]{};
@@ -75,6 +76,18 @@ class SharedContexts {
     if (!e || e->owner != owner) return false;
     e->exported = true;
     return true;
+  }
+
+  // The passcode was right: only the kernel's own check of it says so.
+  bool set_passcode(const void* id, bool valid) {
+    auto* e = find(id);
+    if (e) e->passcode = valid;
+    return e != nullptr;
+  }
+  bool has_passcode(const char* request, size_t size, int32_t reader) {
+    if (size < kPrefixSize) return false;
+    auto* e = find(request + kHeaderSize);
+    return e && e->passcode && (e->owner == reader || e->exported);
   }
 
   // iOS 27.2.1 LocalAuthentication, ACMContextSetDataEx (0x28):
@@ -253,6 +266,31 @@ inline bool device_owner_policy(const void* request, size_t size) {
   if (size <= kName) return false;
   const auto* name = static_cast<const char*>(request) + kName;
   return memchr(name, 0, size - kName) && !strncmp(name, kPrefix, sizeof kPrefix - 1);
+}
+
+// Whether a checked passcode satisfies the request's policy: the owner's, by any means. One that
+// asks for a face or a finger is not met by a passcode.
+inline bool passcode_policy(const void* request, size_t size) {
+  constexpr size_t kName = 8 + 16;
+  if (!device_owner_policy(request, size)) return false;
+  return !strcmp(static_cast<const char*>(request) + kName, "DeviceOwnerAuthentication");
+}
+
+// The same of a constraint (verify_acl_constraint's request, found whole by it): it names the
+// passcode ("cup") or the owner's policy ("cpo"), and no biometry ("cbio").
+inline bool passcode_constraint(const void* request, size_t size) {
+  uint32_t length = 0;
+  if (size < kPrefixSize + 4) return false;
+  const auto* in = static_cast<const uint8_t*>(request) + kPrefixSize;
+  memcpy(&length, in, 4);
+  if (length > size - kPrefixSize - 4) return false;
+  const auto names = [&](const char* key) {
+    const size_t n = strlen(key);
+    for (size_t i = 4; i + 2 + n <= size_t{4} + length; ++i)
+      if (in[i] == 0x0c && in[i + 1] == n && !memcmp(in + i + 2, key, n)) return true;
+    return false;
+  };
+  return !names("cbio") && (names("cup") || (names("cpo") && names("DeviceOwnerAuthentication")));
 }
 
 // GetEnvironmentVariable (command 0x19): header (8 bytes) followed by the variable's u32

@@ -30,6 +30,7 @@
 #include "../../kernel/acm_password.h"
 #include "../../kernel/aks.h"
 #include "../../kernel/battery.h"
+#include "../../kernel/passcode.h"
 #include "../../kernel/carplay_touch.h"
 #include "../../kernel/commpage.h"
 #include "../../kernel/gpu.h"
@@ -488,10 +489,17 @@ void copy(const iosurface::Props&, const uint8_t*, Rect, const iosurface::Props&
 
 namespace ipc {
 bool peek(uint32_t, uint32_t*, uint32_t*, uint64_t) { return false; }
-uint64_t io_interest_create(uint32_t, uint64_t) { abort(); }
+uint64_t io_interest_create(uint32_t, uint64_t) { return 0xC0DE; }
+void io_interest_cancel(uint64_t) {}
+std::atomic<uint32_t> g_interest_told{0};
 uint64_t io_matching_create(uint32_t, uint32_t) { abort(); }
 bool io_interest_alive(uint64_t) { abort(); }
-bool io_interest_notify(uint64_t, uint32_t, const void*, uint32_t) { abort(); }
+bool io_interest_notify(uint64_t, uint32_t id, const void* body, uint32_t size) {
+  uint32_t message = 0;
+  if (id == 53 && size == 84) memcpy(&message, static_cast<const char*>(body) + 72, 4);
+  if (message == 0xe3ffd00d) ++g_interest_told;
+  return true;
+}
 mig::Kobj kobject_of(uint32_t name, uint64_t* data) {
   if (name >= 0x2000 && name < 0x2100) {
     if (data) *data = name - 0x2000;
@@ -3019,6 +3027,186 @@ static void test_keystore() {
   identity::g_test_os_major = os_before;
 }
 
+// iOS 16's passcode through AppleKeyStore and the credential manager (kernel/passcode.h), as
+// keybagd, SpringBoard and coreauthd call them.
+static void test_passcode() {
+  const int os_before = identity::g_test_os_major;
+  char exe_before[sizeof g_exe_path];
+  strcpy(exe_before, g_exe_path);
+  identity::g_test_os_major = 16;
+  const std::string home = std::string(g_scratch) + "/passcode", file = home + "/passcode.key";
+  mkdir(home.c_str(), 0700);
+  passcode::init((home + "/root").c_str());
+  const std::string allow = home + "/passcode.on", app_state = home + "/passcode.state";
+  auto touch = [](const std::string& path) { if (FILE* f = fopen(path.c_str(), "wb")) fclose(f); };
+  auto app_reads = [&] {
+    FILE* f = fopen(app_state.c_str(), "rb");
+    const int c = f ? fgetc(f) : -1;
+    if (f) fclose(f);
+    return c;
+  };
+
+  auto open_service = [&](const char* cls, uint64_t* node) {
+    std::string match, type;
+    putCStr(match, (std::string("<dict><key>IOProviderClass</key><string>") + cls + "</string></dict>").c_str());
+    put32(type, 0);
+    *node = ask_port(2802, mig::Kobj::kIoIterator, ask_port(2804, mig::Kobj::kIoObject, 0, match));
+    return ask_port(2862, mig::Kobj::kIoObject, *node, type);
+  };
+  uint64_t aks_node = 0, acm_node = 0;
+  const uint64_t aks = open_service("AppleKeyStore", &aks_node), acm = open_service("AppleCredentialManager", &acm_node);
+  expect("open both for a passcode", aks != ~0ull && acm != ~0ull, 1);
+
+  // The code in memory of the guest's.
+  auto* page = static_cast<char*>(alloc_guest_ool(4096));
+  expect("a page of the guest's", page != nullptr, 1);
+  if (!page) return;
+  const bool threads_before = g_run_host_threads;
+  g_run_host_threads = true;
+  auto at = [&](size_t offset, const char* code) {
+    strcpy(page + offset, code);
+    return reinterpret_cast<uint64_t>(page + offset);
+  };
+  auto change = [&](const char* old_code, const char* code) {
+    return call_method(aks, 15, {0, 0xff, 0, at(0, old_code), strlen(old_code), at(512, code), strlen(code), 0, 0, 0, 0},
+                       nullptr, 0, 0, 1);
+  };
+  auto unlock = [&](const char* code) { return call_method(aks, 9, {0, at(0, code), strlen(code)}, nullptr, 0, 0).ret; };
+  auto text = [](const mig::ReplySpec& r) { return std::string(r.payload.begin(), r.payload.end()); };
+  auto scalar = [&](const mig::ReplySpec& r) { return r.payload.size() < 16 ? ~0u : u32At(text(r), r.payload.size() - 16); };
+  auto flags = [&] {
+    return scalar(call_method(aks, 7, {0}, nullptr, 0, 0, 1));
+  };
+  auto sls = [&] {
+    const auto r = call_method(aks, 17, {0}, nullptr, 0, 4096);
+    const std::string der = inbandFrom(text(r));
+    return der.empty() ? -1 : der.back();
+  };
+  const uint32_t kNo = 0xe00002e2u;
+
+  expect("no passcode: its state", sls(), 3);
+  strcpy(g_exe_path, "/usr/libexec/other");
+  expect("a passcode from another program is refused", static_cast<uint32_t>(change("", "123456").ret) == kNo, 1);
+  strcpy(g_exe_path, "/usr/libexec/keybagd");
+
+  expect("nor is one from keybagd where the app does not allow it",
+         static_cast<uint32_t>(change("", "123456").ret) == kNo && sls() == 3 && app_reads() == -1, 1);
+  touch(allow);
+  passcode::init((home + "/root").c_str());
+  expect("allowed, there is still none", sls() == 3 && app_reads() == '0', 1);
+
+  // SpringBoard's registration for the lock state.
+  {
+    std::string interest;
+    const char kType[] = "IOGeneralInterest";
+    put32(interest, 0);
+    put32(interest, sizeof kType);
+    interest.append(kType, sizeof kType);
+    interest.append(((sizeof kType + 3) & ~3u) - sizeof kType, '\0');
+    put32(interest, 0);
+    mig::Request rq{};
+    rq.id = 2869;
+    rq.kobj_data = aks_node;
+    rq.nports = 1;
+    rq.ports[0] = 0x100;
+    rq.data = reinterpret_cast<const uint8_t*>(interest.data());
+    rq.data_size = static_cast<uint32_t>(interest.size());
+    mig::ReplySpec out;
+    expect("interest in the lock state", iokit::serve(mig::Kobj::kIoObject, rq, out) && !out.ret &&
+           out.reply_notifier == 0xC0DE, 1);
+  }
+  auto told = [&](uint32_t past) {
+    for (int i = 0; i < 200 && ipc::g_interest_told == past; ++i) usleep(5000);
+    return ipc::g_interest_told != past;
+  };
+
+  uint32_t before = ipc::g_interest_told;
+  const auto set = change("", "123456");
+  expect("keybagd sets a passcode", set.ret, 0);
+  expect("and gets a keybag with another handle", scalar(set), 1);
+  expect("those interested are told", told(before), 1);
+  struct stat st{};
+  expect("its file is the app's alone", stat(file.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600, 1);
+  expect("unlocked after it", sls() == 0 && flags() == 4, 1);
+  before = ipc::g_interest_told;
+  expect("lock", call_method(aks, 8, {0}, nullptr, 0, 0).ret, 0);
+  expect("locked", sls() == 1 && flags() == 5 && app_reads() == '1', 1);
+  expect("told of the lock", told(before), 1);
+  expect("a wrong passcode", static_cast<uint32_t>(unlock("000000")) == kNo && sls() == 1, 1);
+  expect("none", static_cast<uint32_t>(unlock("")) == kNo && sls() == 1, 1);
+  expect("one from outside the guest", call_method(aks, 9, {0, 8, 6}, nullptr, 0, 0).ret != 0 && sls() == 1, 1);
+  expect("the right one unlocks", unlock("123456") == 0 && sls() == 0 && app_reads() == '0', 1);
+
+  // A new boot reads the file: locked again.
+  passcode::init((home + "/root").c_str());
+  expect("a boot starts locked", sls() == 1 && flags() == 5, 1);
+  expect("and opens", unlock("123456") == 0 && sls() == 0, 1);
+
+  // A safe boot, where the app does not allow one: it is not asked for, and not lost.
+  unlink(allow.c_str());
+  passcode::init((home + "/root").c_str());
+  expect("a safe boot has none", sls() == 3 && flags() == 6 && access(file.c_str(), F_OK) == 0, 1);
+  touch(allow);
+  passcode::init((home + "/root").c_str());
+  expect("the next one has it", sls() == 1 && unlock("123456") == 0, 1);
+
+  // An app's question: coreauthd's context, satisfied only by the kernel's check of the passcode.
+  std::string reply, logged;
+  auto command = [](uint8_t id) { return std::string("DRCS") + static_cast<char>(id) + std::string("\0\0\x02", 3); };
+  expect("create a context", acm_call(acm, command(0x24), 21, reply, logged), 0);
+  const std::string context = reply.substr(4, 16);
+  auto policy = [&](const char* name) {
+    acm_call(acm, command(0x03) + context + std::string(name, strlen(name) + 1) + std::string(8, '\0'), 64, reply, logged);
+    return u32At(reply, 4);
+  };
+  auto verify = [&](const char* code) {
+    std::string in;
+    put32(in, 2);
+    put32(in, static_cast<uint32_t>(strlen(code)));
+    in += code;
+    in.resize((in.size() + 3) & ~size_t{3}, '\0');
+    put32(in, 16);
+    in += context;
+    return call_method(aks, 42, {0}, in.data(), in.size(), 0).ret;
+  };
+  expect("a policy before the passcode", policy("DeviceOwnerAuthentication"), 0);
+  acm_call(acm, command(0x05) + context + std::string(56, '\1'), 0, reply, logged);
+  expect("a credential of the caller's word does not satisfy it", policy("DeviceOwnerAuthentication"), 0);
+  expect("a wrong passcode for it", static_cast<uint32_t>(verify("999999")) == kNo && policy("DeviceOwnerAuthentication") == 0, 1);
+  expect("the right one", verify("123456") == 0 && policy("DeviceOwnerAuthentication") == 1, 1);
+  expect("does not stand for a face", policy("DeviceOwnerAuthenticationWithBiometrics"), 0);
+  acm_call(acm, command(0x06) + context + std::string(4, '\0'), 0, reply, logged);
+  expect("taken away", policy("DeviceOwnerAuthentication"), 0);
+
+  // Changing and turning it off need the one there is.
+  expect("a change with the wrong one", static_cast<uint32_t>(change("111111", "2222").ret) == kNo, 1);
+  expect("turning it off with none", static_cast<uint32_t>(change("", "").ret) == kNo && sls() == 0, 1);
+  expect("a change", change("123456", "2222").ret, 0);
+  expect("the old one is over", static_cast<uint32_t>(unlock("123456")) == kNo, 1);
+  expect("the new one counts", unlock("2222"), 0);
+  for (int i = 0; i < 5; ++i) unlock("0000");
+  expect("after five wrong ones even the right one waits", static_cast<uint32_t>(unlock("2222")) == kNo, 1);
+  passcode::init((home + "/root").c_str());
+  expect("also after a new boot", static_cast<uint32_t>(unlock("2222")) == kNo && sls() == 1, 1);
+
+  // The app's way out for who forgot it: the file is taken away while iOS is stopped.
+  expect("the file is taken away", unlink(file.c_str()), 0);
+  passcode::init((home + "/root").c_str());
+  expect("no passcode again", sls() == 3 && flags() == 6, 1);
+  change("", "4444");
+  expect("turned off by its owner", change("4444", "").ret == 0 && sls() == 3 && access(file.c_str(), F_OK) != 0, 1);
+  FILE* damaged = fopen(file.c_str(), "wb");
+  if (damaged) { fputs("not a record", damaged); fclose(damaged); }
+  passcode::init((home + "/root").c_str());
+  expect("a damaged file locks nobody out", sls(), 3);
+  unlink(file.c_str());
+
+  munmap(page, 4096);
+  g_run_host_threads = threads_before;
+  strcpy(g_exe_path, exe_before);
+  identity::g_test_os_major = os_before;
+}
+
 static void test_surface_copyout() {
   std::string match;
   putCStr(match, "<dict><key>IOProviderClass</key><string>IOSurfaceRoot</string></dict>");
@@ -3651,6 +3839,7 @@ int main() {
   test_interrupted_carplay_controls_detach();
   test_carplay_controls();
   test_keystore();
+  test_passcode();
   test_user_volume();
   test_apfs_space_info();
   test_aks_ref_key_dispatch();
