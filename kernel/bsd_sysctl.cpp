@@ -501,7 +501,7 @@ constexpr int kMotionOid = 0x1ffb;
 // others' too (net.idroid.dns4's took kern.grade_cputype's, and apps on an arm64e_x1 firmware all
 // "needed to be updated").
 constexpr bool distinct_oids() {
-  constexpr int oids[] = {kBatteryOid, kCellularUsageOid, kCellularSettingsOid, kCellularOid, kLocationDemandOid, kLocationWaitOid, kLocationOid,
+  constexpr int oids[] = {kBatteryOid, kDialOid, kCellularUsageOid, kCellularSettingsOid, kCellularOid, kLocationDemandOid, kLocationWaitOid, kLocationOid,
                           kResolve4Oid, kProcCpuType,       kGradeCpuType,    kDns4Oid,
                           kMotionOid};
   for (size_t i = 0; i < sizeof(oids) / sizeof(oids[0]); ++i)
@@ -1025,6 +1025,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
       return reply_oid(&kCellularOid, sizeof kCellularOid);
     if (nl == sizeof(kBatteryName) - 1 && !memcmp(nm, kBatteryName, nl))
       return reply_oid(&kBatteryOid, sizeof kBatteryOid);
+    if (nl == sizeof(kDialName) - 1 && !memcmp(nm, kDialName, nl)) return reply_oid(&kDialOid, sizeof kDialOid);
     if (nl == sizeof(kCellularUsageName) - 1 && !memcmp(nm, kCellularUsageName, nl))
       return reply_oid(&kCellularUsageOid, sizeof kCellularUsageOid);
     if (nl == sizeof(kCellularSettingsName) - 1 && !memcmp(nm, kCellularSettingsName, nl))

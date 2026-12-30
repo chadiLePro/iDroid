@@ -68,6 +68,7 @@ static Identity g_test_identity{};
 const Identity& get() { return g_test_identity; }
 bool phone() { return true; }
 bool ios() { return true; }
+int os_major() { return 16; }
 bool watch() { return false; }
 bool tv() { return false; }
 bool homeview() { return false; }
@@ -85,7 +86,14 @@ uint32_t g_platform = 2;
 namespace iokit {
 const char* boot_volume_uuid() { return ""; }
 }
+namespace battery {
+bool details(Details*) { return false; }
+}
 namespace cellular {
+bool usage(Usage*) { return false; }
+uint32_t settings() { return 0; }
+bool set(Set, uint32_t) { return false; }
+bool wait_settings(uint32_t, int, uint32_t*) { return false; }
 bool wait(uint32_t, int, Report*, uint32_t*) { return false; }
 }
 namespace sensors {
@@ -115,6 +123,17 @@ ThreadHost* self_thread() {
 }  // namespace idroid
 
 namespace {
+char dialed[80];
+}
+namespace idroid::wifi {
+bool ask_dial(const char* number, size_t n) {
+  memcpy(dialed, number, n);
+  dialed[n] = 0;
+  return true;
+}
+}  // namespace idroid::wifi
+
+namespace {
 
 namespace d = idroid::darwin;
 using idroid::trap::sysctl_detail::write_oid_reply;
@@ -128,6 +147,41 @@ void check(bool ok, const char* what) {
   } else {
     printf("ok %s\n", what);
   }
+}
+
+// iOS's sysctlbyname asks for a name's OID first and then uses that, so a name the kernel does not
+// know there never gets to what answers it, whatever sysctlbyname the system call does.
+void check_dial() {
+  using namespace idroid::trap;
+  alignas(8) uint8_t registers[sizeof(Ctx)]{};
+  Ctx& c = *reinterpret_cast<Ctx*>(registers);
+  const auto p = [](const void* at) { return reinterpret_cast<uint64_t>(at); };
+  struct Guest {
+    int ask[2], oid[12];
+    size_t size;
+    char name[64], value[64];
+  };
+  void* page = mmap(reinterpret_cast<void*>(0x200000000), 0x4000, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (page == MAP_FAILED) return check(false, "guest memory for a name");
+  Guest& g = *static_cast<Guest*>(page);
+  const auto by_name = [&](const char* name, const char* value) {
+    g = {{0, 3}, {}, sizeof g.oid, {}, {}};
+    strcpy(g.name, name);
+    strcpy(g.value, value);
+    const uint64_t first[6] = {p(g.ask), 2, p(g.oid), p(&g.size), p(g.name), strlen(name)};
+    if (const int e = sysctl(c, first).err) return -e;
+    const uint64_t then[6] = {p(g.oid), g.size / sizeof(int), 0, 0, p(g.value), strlen(value)};
+    return sysctl(c, then).err;
+  };
+  strcpy(idroid::proc::executable, "/Applications/MobilePhone.app/MobilePhone");
+  dialed[0] = 0;
+  check(by_name("net.idroid.dial", "+3221234567") == 0 && !strcmp(dialed, "+3221234567"), "the Phone app's number arrives");
+  dialed[0] = 0;
+  check(by_name("net.idroid.dial", "H?") == 0 && !dialed[0], "what its library says of itself is no number");
+  strcpy(idroid::proc::executable, "/Applications/MobileSafari.app/MobileSafari");
+  check(by_name("net.idroid.dial", "112") == d::EPERM_ && !dialed[0], "no other program dials");
+  munmap(page, 0x4000);
 }
 
 struct GuestMem {
@@ -645,6 +699,7 @@ int main() {
     check(memcmp(m.oid_buf, oid, sizeof oid) == 0, "valid 5-word OID bytes match");
   }
 
+  check_dial();
   check_guest_copy();
   check_procargs();
   check_name_and_format();
