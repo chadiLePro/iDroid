@@ -3,3 +3,5 @@ Linux 6.8.0-163-generic (GPL-2.0) and BusyBox 1.36.1 (GPL-2.0), unmodified from 
   Source: https://launchpad.net/ubuntu/+source/linux/6.8.0-163.163 and
           https://launchpad.net/ubuntu/+source/busybox/1:1.36.1-6ubuntu3
 No Apple software is included: iOS is downloaded from Apple's servers.
+QEMU 11.2.0 (GPL-2.0), from reims-vgpu's vendor/qemu at the commit gpu/sources.lock names, with the
+changes in tools/pc/qemu; scripts/build-qemu-pc.sh in the source above builds it.
