@@ -4991,7 +4991,8 @@ class Host {
     const CopyState state = pending->second;
     if (frame) {
       frame->mark(FrameTrace::Notified);
-      frame->state = state == CopyState::kDrawn ? "drawn" : state == CopyState::kRefused ? "refused" : "pending";
+      frame->state = state == CopyState::kDrawn ? "drawn" : state == CopyState::kRefused ? "refused"
+                     : state == CopyState::kShown ? "shown" : "pending";
     }
     copies_.erase(pending);
     std::vector<SurfaceReturn> evict;
@@ -5008,6 +5009,9 @@ class Host {
       // swaps by that.
       display_out_->note_drawn(swap);
       *copied = 1;
+    } else if (state == CopyState::kShown) {
+      // *copied stays 0: the caller frees the surface only as the next one is shown.
+      display_out_->note_drawn(swap);
     } else {
       // Its picture may be drawn yet, after the next present is posted: the display then cannot
       // tell that frame from the next present's, and gives it no time.
@@ -5030,7 +5034,7 @@ class Host {
       }
     }
     if (actual_ns && period_ns && g_frame_hint)
-      frame_hint_.report(actual_ns, static_cast<int64_t>(period_ns), drawn, placement_fd_ >= 0);
+      frame_hint_.report(actual_ns, static_cast<int64_t>(period_ns), drawn || state == CopyState::kShown, placement_fd_ >= 0);
     return kIOReturnSuccess;
   }
 
@@ -5237,6 +5241,14 @@ class Host {
     if (it == presents_.end()) return false;
     if (status == RGFX_STATUS_OK) {
       refused_surface_ = 0;
+#ifdef IDROID_PCI_DEVICE
+      // The answer says that the display shows this surface and that those before it are free,
+      // never its own (reims-vgpu's present.rs, "PresentAnswers").
+      if (auto pending = copies_.find(seqno); pending != copies_.end()) {
+        pending->second = CopyState::kShown;
+        copy_changed_.notify_all();
+      }
+#endif
     } else {
       // A refused replacement leaves the previous surface on the display.
       if (seqno == shown_seqno_) shown_block_ = 0;
@@ -5597,7 +5609,9 @@ class Host {
   int present_drawn_ms_ = kPresentDrawnMs;  // how long a present waits for its picture
   std::atomic<uint64_t> presents_not_drawn_{0};
   FrameHint frame_hint_{say, g_guest_work_hint};
-  enum class CopyState : uint8_t { kPending, kDrawn, kRefused };
+  // kShown: a device in QEMU has it on the display, and still reads the surface: it sends no
+  // word of a copy (kPresentCopied is the Android library's).
+  enum class CopyState : uint8_t { kPending, kDrawn, kRefused, kShown };
   std::atomic<uint64_t> hide_epoch_{0};  // advanced under present_lock_, sampled before waiting
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
   std::condition_variable copy_changed_;
