@@ -7,9 +7,11 @@
 set -e
 P="$(cd "$(dirname "$0")/../tools/pc/qemu" && pwd)"
 SRC="$(cd "$1" && pwd)"; mkdir -p "$2"; cd "$2"
+# Two of them change the same files, so a tree says itself which are in it.
 for p in "$P"/*.patch; do
-  if patch -d "$SRC" -p1 -N --dry-run -s < "$p" > /dev/null; then patch -d "$SRC" -p1 -N -s < "$p"
-  else patch -d "$SRC" -p1 -R --dry-run -s < "$p" > /dev/null || { echo "$p does not apply"; exit 1; }; fi
+  n="$(sha256sum < "$p")"; grep -qsF "$n" "$SRC/.idroid-patches" && continue
+  patch -d "$SRC" -p1 -N --dry-run -s < "$p" > /dev/null || { echo "$p does not apply"; exit 1; }
+  patch -d "$SRC" -p1 -N -s < "$p"; echo "$n" >> "$SRC/.idroid-patches"
 done
 "$SRC/configure" --target-list=aarch64-softmmu --without-default-features --enable-system --enable-tcg \
   --enable-slirp --enable-zstd --disable-qom-cast-debug --disable-docs --disable-werror --enable-fdt=internal \

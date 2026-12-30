@@ -1,0 +1,175 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+A VM's clock that goes slower than the host's (iDroid, tools/pc)
+
+iOS ends a process that does not start, or does not make a scene, in the seconds an iPhone needs.
+An emulated processor needs several times those, so widgets and the wallpaper's poster were ended
+and started over and over. "-M virt,clock-divisor=N" has QEMU_CLOCK_VIRTUAL, and so all of the
+guest's time, go N times slower; qom-set of /machine changes it while the VM runs.
+
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -72,6 +72,7 @@
+ #include "whpx_arm.h"
+ #include "hw/firmware/smbios.h"
+ #include "qapi/visitor.h"
++#include "system/cpu-timers.h"
+ #include "qapi/qapi-type-infos-common.h"
+ #include "qobject/qlist.h"
+ #include "standard-headers/linux/input.h"
+@@ -3308,6 +3309,29 @@
+     hvf_nested_virt_enable(value);
+ }
+ 
++static void virt_get_clock_divisor(Object *obj, Visitor *v, const char *name,
++                                   void *opaque, Error **errp)
++{
++    int32_t divisor = qatomic_read(&qemu_virtual_clock_divisor);
++
++    visit_type_int32(v, name, &divisor, errp);
++}
++
++static void virt_set_clock_divisor(Object *obj, Visitor *v, const char *name,
++                                   void *opaque, Error **errp)
++{
++    int32_t divisor;
++
++    if (!visit_type_int32(v, name, &divisor, errp)) {
++        return;
++    }
++    if (divisor < 1 || divisor > 64) {
++        error_setg(errp, "clock-divisor is 1 to 64");
++        return;
++    }
++    cpu_set_clock_divisor(divisor);
++}
++
+ static bool virt_get_highmem(Object *obj, Error **errp)
+ {
+     VirtMachineState *vms = VIRT_MACHINE(obj);
+@@ -4235,6 +4259,14 @@
+                                           "guest CPU which implements the ARM "
+                                           "Virtualization Extensions");
+ 
++    object_class_property_add(oc, "clock-divisor", "int32",
++                              &int32_type_info, virt_get_clock_divisor,
++                              virt_set_clock_divisor, NULL, NULL);
++    object_class_property_set_description(oc, "clock-divisor",
++                                          "How many times slower than the "
++                                          "host's the VM's clock goes, which "
++                                          "may be set while it runs");
++
+     object_class_property_add_bool(oc, "highmem", virt_get_highmem,
+                                    virt_set_highmem);
+     object_class_property_set_description(oc, "highmem",
+--- a/include/qemu/timer.h
++++ b/include/qemu/timer.h
+@@ -317,6 +317,12 @@
+  */
+ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list);
+ 
++/*
++ * How many times slower than the host's clock QEMU_CLOCK_VIRTUAL goes, 1 or
++ * more: set by cpu_set_clock_divisor().
++ */
++extern int qemu_virtual_clock_divisor;
++
+ /**
+  * timerlist_run_timers:
+  * @timer_list: the timer list to use
+--- a/include/system/cpu-timers.h
++++ b/include/system/cpu-timers.h
+@@ -36,6 +36,12 @@
+  */
+ int64_t cpu_get_clock(void);
+ 
++/*
++ * Has the VM's clock go on from where it is @divisor times slower than the
++ * host's, 1 or more. Caller must hold BQL.
++ */
++void cpu_set_clock_divisor(int divisor);
++
+ void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
+ 
+ /* get/set VIRTUAL clock and VM elapsed ticks via the cpus accel interface */
+--- a/system/cpu-timers.c
++++ b/system/cpu-timers.c
+@@ -71,13 +71,19 @@
+     return ticks;
+ }
+ 
++/* The host's clock, at the rate the VM's goes. */
++static int64_t scaled_clock(void)
++{
++    return get_clock() / qatomic_read(&qemu_virtual_clock_divisor);
++}
++
+ int64_t cpu_get_clock_locked(void)
+ {
+     int64_t time;
+ 
+     time = timers_state.cpu_clock_offset;
+     if (timers_state.cpu_ticks_enabled) {
+-        time += get_clock();
++        time += scaled_clock();
+     }
+ 
+     return time;
+@@ -110,7 +116,7 @@
+                        &timers_state.vm_clock_lock);
+     if (!timers_state.cpu_ticks_enabled) {
+         timers_state.cpu_ticks_offset -= cpu_get_host_ticks();
+-        timers_state.cpu_clock_offset -= get_clock();
++        timers_state.cpu_clock_offset -= scaled_clock();
+         timers_state.cpu_ticks_enabled = 1;
+     }
+     seqlock_write_unlock(&timers_state.vm_clock_seqlock,
+@@ -135,6 +141,24 @@
+                          &timers_state.vm_clock_lock);
+ }
+ 
++void cpu_set_clock_divisor(int divisor)
++{
++    seqlock_write_lock(&timers_state.vm_clock_seqlock,
++                       &timers_state.vm_clock_lock);
++    if (timers_state.cpu_ticks_enabled) {
++        int64_t now = cpu_get_clock_locked();
++
++        qatomic_set(&qemu_virtual_clock_divisor, divisor);
++        timers_state.cpu_clock_offset = now - scaled_clock();
++    } else {
++        qatomic_set(&qemu_virtual_clock_divisor, divisor);
++    }
++    seqlock_write_unlock(&timers_state.vm_clock_seqlock,
++                         &timers_state.vm_clock_lock);
++    /* What waits for a timer of the VM's waits for it at the old rate. */
++    qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++}
++
+ static bool icount_state_needed(void *opaque)
+ {
+     return icount_enabled();
+--- a/util/qemu-timer.c
++++ b/util/qemu-timer.c
+@@ -211,6 +211,8 @@
+  * as we know the result is always positive.
+  */
+ 
++int qemu_virtual_clock_divisor = 1;
++
+ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
+ {
+     int64_t delta;
+@@ -241,6 +243,12 @@
+         return 0;
+     }
+ 
++    /* The caller waits by the host's clock. */
++    if (timer_list->clock->type == QEMU_CLOCK_VIRTUAL) {
++        int divisor = qatomic_read(&qemu_virtual_clock_divisor);
++
++        delta = delta > INT64_MAX / divisor ? INT64_MAX : delta * divisor;
++    }
+     return delta;
+ }
+ 
