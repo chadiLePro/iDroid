@@ -29,6 +29,9 @@ final class ClipboardSync {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor(r -> new Thread(r, "clipboard"));
     private static final ClipboardRule rule = new ClipboardRule();  // on WORK, as the next
     private static int boot = -1;
+    private static final int MAX_TRIES = 8, RETRY_MS = 5000;
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static volatile int asked;  // raised on the main thread alone
 
     static boolean on(Context c) {
         return prefs(c).getBoolean(PREF, true);
@@ -57,9 +60,14 @@ final class ClipboardSync {
         } catch (RuntimeException e) {
             Log.w("iDroid", "Android's clipboard", e);
         }
-        String clip = text;
-        long at = made;
+        toIos(app, text, made, ++asked, Kernel.generation(), 0);
+    }
+
+    // iOS's side answers some seconds after its screen is up: asked again until then.
+    private static void toIos(Context app, String clip, long at, int ask, int generation, int tries) {
         WORK.execute(() -> {
+            // A try again is of the newest text alone, and of the iOS it was asked for.
+            if (tries > 0 && (ask != asked || generation != Kernel.generation())) return;
             try {
                 restarted();
                 if (rule.unseen()) look(app);  // what iOS has already is no copy
@@ -72,7 +80,9 @@ final class ClipboardSync {
                 }
                 prefs(app).edit().putLong(SEEN, at).apply();
             } catch (IOException | RuntimeException e) {
-                Log.w("iDroid", "clipboard to iOS: " + e.getClass().getSimpleName());  // again next time
+                Log.w("iDroid", "clipboard to iOS: " + e.getClass().getSimpleName());
+                if (clip != null && tries < MAX_TRIES)
+                    MAIN.postDelayed(() -> toIos(app, clip, at, ask, generation, tries + 1), RETRY_MS);
             }
         });
     }
