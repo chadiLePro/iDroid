@@ -208,7 +208,7 @@ func (v *machine) start(memory int, wake bool) error {
 		"-accel", "tcg,thread=multi,tb-size=1024", "-smp", fmt.Sprint(cpus), "-m", fmt.Sprint(memory),
 		"-name", "iOS 16", "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
 		"-chardev", "pipe,id=m,path=" + mon, "-chardev", "pipe,id=c,path=" + ctl, "-mon", "chardev=m,mode=control", "-kernel", "Image.gz", "-initrd", "initrd.gz",
-		"-append", fmt.Sprintf("console=ttyAMA0 quiet mitigations=off panic=1 now=%d hz=60 battery=%s", time.Now().Unix(), battery()),
+		"-append", fmt.Sprintf("console=ttyAMA0 quiet mitigations=off panic=1 pci=resource_alignment=14@pci:1234:5247 now=%d hz=60 battery=%s", time.Now().Unix(), battery()),
 		"-drive", "file=ios.qcow2,format=qcow2,if=none,id=a,cache=writeback,discard=unmap", "-device", "virtio-blk-pci,drive=a",
 		"-device", "virtio-serial-pci", "-device", "virtconsole,chardev=c",
 		"-device", "virtio-tablet-pci", "-device", "virtio-keyboard-pci",
@@ -219,6 +219,9 @@ func (v *machine) start(memory int, wake bool) error {
 	}
 	v.cmd = exec.Command(v.path("qemu-system-aarch64.exe"), args...)
 	v.cmd.Dir = v.dir
+	// The guest's kernel has pages of 16 KiB (scripts/build-pc-linux.sh), as iOS has: an entry of the
+	// emulator's translation cache covers one, and pci= above gives the GPU's registers one of their own.
+	v.cmd.Env = append(os.Environ(), "IDROID_PAGE_BITS=14")
 	log, err := os.Create(v.path("emulator.log"))
 	if err != nil {
 		return err

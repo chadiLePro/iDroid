@@ -1,0 +1,62 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+IDROID_PAGE_BITS=14: TLB entries of 16 KiB, for a guest that uses no smaller pages.
+
+diff --git a/hw/arm/virt.c b/hw/arm/virt.c
+index e7756fb..c25450b 100644
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -4210,8 +4210,12 @@ static void virt_machine_class_init(ObjectClass *oc, const void *data)
+     mc->block_default_type = IF_VIRTIO;
+     mc->no_cdrom = 1;
+     mc->pci_allow_0_address = true;
+-    /* We know we will never create a pre-ARMv7 CPU which needs 1K pages */
+-    mc->minimum_page_bits = 12;
++    /*
++     * We know we will never create a pre-ARMv7 CPU which needs 1K pages.
++     * IDROID_PAGE_BITS=14, for a guest that is known to use pages of 16 KiB
++     * and larger only: a TLB entry then covers one.
++     */
++    mc->minimum_page_bits = arm_min_page_bits();
+     mc->possible_cpu_arch_ids = virt_possible_cpu_arch_ids;
+     mc->cpu_index_to_instance_props = virt_cpu_index_to_props;
+     mc->get_default_cpu_type = virt_get_default_cpu_type;
+diff --git a/target/arm/cpu.c b/target/arm/cpu.c
+index 5d1e0ec..bfc4527 100644
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -1819,6 +1819,13 @@ static void arm_clear_aarch64_idregs(ARMCPU *cpu)
+     SET_IDREG(&cpu->isar, ID_AA64FPFR0, 0);
+ }
+ 
++int arm_min_page_bits(void)
++{
++    const char *bits = g_getenv("IDROID_PAGE_BITS");
++
++    return bits && !strcmp(bits, "14") ? 14 : 12;
++}
++
+ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
+ {
+     CPUState *cs = CPU(dev);
+@@ -2142,7 +2149,7 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
+              * v7VMSA drops support for the old ARMv5 tiny pages,
+              * so we can use 4K pages.
+              */
+-            pagebits = 12;
++            pagebits = arm_min_page_bits();
+         } else {
+             /*
+              * For CPUs which might have tiny 1K pages, or which have an
+diff --git a/target/arm/cpu.h b/target/arm/cpu.h
+index 0475eeb..240a30a 100644
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -2791,4 +2791,7 @@ extern const uint64_t pred_esz_masks[5];
+ #define LOG2_TAG_GRANULE 4
+ #define TAG_GRANULE      (1 << LOG2_TAG_GRANULE)
+ 
++/* The smallest page the guest is taken to use, as bits. */
++int arm_min_page_bits(void);
++
+ #endif

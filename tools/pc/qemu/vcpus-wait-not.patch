@@ -1,0 +1,113 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+A flush of one ASID goes through the banks of a vCPU that runs another from here, which need not stop.
+
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 8898c0e..638ad8e 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -462,6 +462,25 @@ static void tlb_flush_asid_async_work(CPUState *cpu, run_on_cpu_data data)
+     }
+ }
+ 
++/* As tlb_flush_range_remote(), for all of an ASID. */
++static bool tlb_flush_asid_remote(CPUState *dst, int asid)
++{
++    CPUTLBCommon *c = &dst->neg.tlb.c;
++    bool done;
++
++    qemu_spin_lock(&c->lock);
++    done = c->asid >= 0 && c->asid != asid;
++    if (done && c->banks) {
++        for (int i = 0; i < TLB_BANKS && c->banks[i]; i++) {
++            if (c->banks[i]->asid == asid) {
++                c->banks[i]->asid = -1;
++            }
++        }
++    }
++    qemu_spin_unlock(&c->lock);
++    return done;
++}
++
+ void tlb_flush_asid(CPUState *cpu, MMUIdxMap idxmap, int asid, bool synced)
+ {
+     run_on_cpu_data d;
+@@ -476,8 +495,20 @@ void tlb_flush_asid(CPUState *cpu, MMUIdxMap idxmap, int asid, bool synced)
+     }
+     d = RUN_ON_CPU_TARGET_PTR((uint64_t)asid << 32 | (uint32_t)idxmap);
+     if (synced) {
+-        flush_all_helper(cpu, tlb_flush_asid_async_work, d);
+-        async_flush_sync_on_cpu(cpu, tlb_flush_asid_async_work, d);
++        bool told = false;
++        CPUState *dst;
++
++        CPU_FOREACH(dst) {
++            if (dst != cpu && !tlb_flush_asid_remote(dst, asid)) {
++                async_flush_on_cpu(dst, tlb_flush_asid_async_work, d);
++                told = true;
++            }
++        }
++        if (told) {
++            async_flush_sync_on_cpu(cpu, tlb_flush_asid_async_work, d);
++        } else {
++            tlb_flush_asid_async_work(cpu, d);
++        }
+     } else {
+         tlb_flush_asid_async_work(cpu, d);
+     }
+@@ -1088,6 +1119,29 @@ void tlb_flush_range_by_mmuidx(CPUState *cpu, vaddr addr,
+     tlb_flush_range_by_mmuidx_async_0(cpu, d);
+ }
+ 
++/*
++ * A flush of one ASID, on a vCPU that runs another: its entries of that ASID
++ * are all in a bank, which it takes back only under the lock, so this thread
++ * can go through them, and the vCPU goes on. The page table was written before
++ * the lock is let go here: what the vCPU walks after it takes the bank back is
++ * the new one. False where the vCPU has to do it: it runs that ASID, or it is
++ * not known which.
++ */
++static bool tlb_flush_range_remote(CPUState *dst, const TLBFlushRangeData *d)
++{
++    CPUTLBCommon *c = &dst->neg.tlb.c;
++    bool done;
++
++    qemu_spin_lock(&c->lock);
++    done = c->asid >= 0 && c->asid != d->asid;
++    if (done) {
++        tlb_banks_flush_range_locked(dst, d->idxmap, d->addr, d->len, d->bits,
++                                     d->asid);
++    }
++    qemu_spin_unlock(&c->lock);
++    return done;
++}
++
+ void tlb_flush_range_asid(CPUState *cpu, vaddr addr, vaddr len,
+                           MMUIdxMap idxmap, unsigned bits, int asid,
+                           bool synced)
+@@ -1097,6 +1151,7 @@ void tlb_flush_range_asid(CPUState *cpu, vaddr addr, vaddr len,
+         .bits = bits, .asid = asid
+     };
+     CPUState *dst;
++    bool told = false;
+ 
+     if (asid < 0 || bits < TARGET_PAGE_BITS) {
+         if (synced) {
+@@ -1113,11 +1168,16 @@ void tlb_flush_range_asid(CPUState *cpu, vaddr addr, vaddr len,
+         return;
+     }
+     CPU_FOREACH(dst) {
+-        if (dst != cpu) {
++        if (dst != cpu && !tlb_flush_range_remote(dst, &d)) {
+             async_flush_on_cpu(dst, tlb_flush_range_by_mmuidx_async_1,
+                              RUN_ON_CPU_HOST_PTR(g_memdup(&d, sizeof(d))));
++            told = true;
+         }
+     }
++    if (!told) {
++        tlb_flush_range_by_mmuidx_async_0(cpu, d);
++        return;
++    }
+     async_flush_sync_on_cpu(cpu, tlb_flush_range_by_mmuidx_async_1,
+                           RUN_ON_CPU_HOST_PTR(g_memdup(&d, sizeof(d))));
+ }
