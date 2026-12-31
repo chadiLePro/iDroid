@@ -1,0 +1,18 @@
+diff --git a/chardev/char-pipe.c b/chardev/char-pipe.c
+index 472b3e0..3c4effc 100644
+--- a/chardev/char-pipe.c
++++ b/chardev/char-pipe.c
+@@ -82,7 +82,12 @@ static int win_chr_pipe_init(Chardev *chr, const char *filename,
+         goto fail;
+     }
+ 
+-    ret = GetOverlappedResult(s->file, &ov, &size, TRUE);
++    /* A client that came since the pipe was made is there: no event tells of it. */
++    if (GetLastError() == ERROR_PIPE_CONNECTED) {
++        ret = TRUE;
++    } else {
++        ret = GetOverlappedResult(s->file, &ov, &size, TRUE);
++    }
+     if (!ret) {
+         error_setg(errp, "Failed GetOverlappedResult");
+         if (ov.hEvent) {
