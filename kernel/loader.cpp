@@ -661,23 +661,56 @@ uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len, uint64_t 
   return 0;
 }
 
+// iOS 16's cache has no gap for 300 MiB around libsystem_kernel, and `b` reaches 128 MiB. But
+// the code of each of the cache's files ends in zeroes, up to the end of its last page: room for
+// `len` bytes there, with nothing but zeroes for a while before it too, near [lo, hi).
+uint64_t find_code_tail_near(uint64_t lo, uint64_t hi, uint64_t len) {
+  constexpr uint64_t kReach = 127ull << 20, kBefore = 256;
+  uint64_t best = 0, best_away = ~0ull;
+  for (int i = 0; i < g_nexec_maps; ++i) {
+    const vm::Range r = g_exec_maps[i];
+    if (r.hi - r.lo < len + kBefore + 16) continue;
+    const uint64_t at = (r.hi - len) & ~15ull;
+    const uint64_t away = at >= hi ? r.hi - lo : hi > at ? hi - at : 0;
+    if (away >= kReach || away >= best_away || (at < hi && r.hi > lo)) continue;
+    const auto* z = reinterpret_cast<const uint64_t*>(at - kBefore);
+    if (!std::all_of(z, reinterpret_cast<const uint64_t*>(r.hi & ~7ull), [](uint64_t w) { return w == 0; })) continue;
+    best = at;
+    best_away = away;
+  }
+  return best;
+}
+
+// Publishes code made for `addr`: in a mapping of its own, or (`tail`) over a tail of the cache's.
+bool publish_code(uint64_t addr, const std::vector<uint8_t>& code, uint64_t len, bool tail) {
+  if (tail) return vm::write_code(addr, code.data(), code.size());
+  void* mem = mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+  if (mem == MAP_FAILED) return false;
+  memcpy(mem, code.data(), code.size());
+  __builtin___clear_cache(static_cast<char*>(mem), static_cast<char*>(mem) + len);
+  if (mprotect(mem, len, PROT_READ | PROT_EXEC) != 0) {
+    vm::release(addr, len);
+    return false;
+  }
+  vm::mark(addr, len, true);
+  return true;
+}
+
 // Builds a userspace fast-svc trampoline page at `tramp` (size `tramp_len`) for `sites`.
 // Layout:
 //   +0x00..+0x17: shared 6-insn dispatcher (saves x15, loads pc_table[i] into fast_uc.pc, br host)
 //   +0x18..+0x1F: .quad &idroid_fast_svc_entry
 //   +0x20..      : N * 16-byte per-site thunks (mrs x17,tpidr_el0; str x16,[x17,#72]; movz x16,#i; b +0)
 //   +pc_table_off: N * 8-byte return PCs (sites[i] + 4)
-bool emit_svc_trampoline(uint64_t tramp, uint64_t tramp_len, const std::vector<uint64_t>& sites) {
+bool emit_svc_trampoline(uint64_t tramp, uint64_t tramp_len, const std::vector<uint64_t>& sites, bool tail = false) {
   if (sites.empty() || sites.size() > 65535) return false;
   uint64_t pc_table_off = 0x20 + sites.size() * 16;
   uint64_t need = pc_table_off + sites.size() * 8;
   if (need > tramp_len || pc_table_off - 4 >= (1ull << 20)) return false;
 
-  void* mem = mmap(reinterpret_cast<void*>(tramp), tramp_len, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-  if (mem == MAP_FAILED) return false;
-
-  auto* w = reinterpret_cast<uint32_t*>(tramp);
+  std::vector<uint8_t> code(need);
+  auto* w = reinterpret_cast<uint32_t*>(code.data());
   constexpr uint32_t kOffTmp15 = static_cast<uint32_t>(__builtin_offsetof(ThreadHost, tmp_x15));
   constexpr uint32_t kOffTmp16 = static_cast<uint32_t>(__builtin_offsetof(ThreadHost, tmp_x16));
   constexpr uint32_t kOffFastPc = static_cast<uint32_t>(__builtin_offsetof(ThreadHost, fast_uc) +
@@ -691,29 +724,20 @@ bool emit_svc_trampoline(uint64_t tramp, uint64_t tramp_len, const std::vector<u
   w[4] = 0x58000000u | (2u << 5) | 16u;  // ldr x16, [pc, #8] (+0x18)
   w[5] = 0xD61F0200u;  // br x16
   uint64_t host_entry = reinterpret_cast<uint64_t>(&idroid_fast_svc_entry);
-  memcpy(reinterpret_cast<void*>(tramp + 0x18), &host_entry, 8);
+  memcpy(code.data() + 0x18, &host_entry, 8);
 
   for (size_t i = 0; i < sites.size(); ++i) {
     uint64_t t_addr = tramp + 0x20 + i * 16;
-    uint32_t* tw = reinterpret_cast<uint32_t*>(t_addr);
+    uint32_t* tw = w + (0x20 + i * 16) / 4;
     tw[0] = kMrsTpidrEl0 | 17u;  // mrs x17, tpidr_el0
     tw[1] = 0xF9000000u | ((kOffTmp16 / 8) << 10) | (17u << 5) | 16u;  // str x16, [x17, #TH_TMP16]
     tw[2] = 0xD2800000u | (static_cast<uint32_t>(i) << 5) | 16u;  // movz x16, #i
-    if (!encode_b(t_addr + 12, tramp, &tw[3])) {
-      munmap(mem, tramp_len);
-      return false;
-    }
+    if (!encode_b(t_addr + 12, tramp, &tw[3])) return false;
     uint64_t ret_pc = sites[i] + 4;
-    memcpy(reinterpret_cast<void*>(tramp + pc_table_off + i * 8), &ret_pc, 8);
+    memcpy(code.data() + pc_table_off + i * 8, &ret_pc, 8);
   }
 
-  __builtin___clear_cache(reinterpret_cast<char*>(tramp), reinterpret_cast<char*>(tramp + tramp_len));
-  if (mprotect(mem, tramp_len, PROT_READ | PROT_EXEC) != 0) {
-    munmap(mem, tramp_len);
-    return false;
-  }
-  vm::mark(tramp, tramp_len, true);
-  return true;
+  return publish_code(tramp, code, tramp_len, tail);
 }
 
 void patch_pages_words(std::vector<std::pair<uint64_t, uint32_t>>& patches) {
@@ -764,8 +788,7 @@ static_assert(kOffTsd % 8 == 0 && kOffTsd / 8 < 4096);
 static_assert(kOffCpuRegister % 8 == 0 && kOffCpuRegister / 8 < 4096);
 
 // B to the stub and back, changing only the original destination register.
-bool emit_host_read(uint32_t* stub, uint64_t site, uint32_t rd, uint32_t off, uint32_t* branch) {
-  const uint64_t at = reinterpret_cast<uint64_t>(stub);
+bool emit_host_read(uint32_t* stub, uint64_t at, uint64_t site, uint32_t rd, uint32_t off, uint32_t* branch) {
   if (rd == 31) return false;  // as the base of a load it would be sp
   if (!encode_b(site, at, branch) || !encode_b(at + 8, site + 4, &stub[2])) return false;
   stub[0] = kMrsTpidrEl0 | rd;                                 // mrs xN, tpidr_el0
@@ -780,28 +803,23 @@ using TSDSites = std::vector<std::pair<uint64_t, uint32_t>>;
 bool emit_host_reads(TSDSites& sites, uint32_t off) {
   // The first gap after a subcache can be over 120 MiB away. Check both
   // branches before publishing any of this batch's sites.
-  const uint64_t len = vm::round_up(sites.size() * 12);
-  const uint64_t addr = alloc_trampoline_near(sites.front().first, sites.back().first + 4, len, 1ull << 27);
-  if (!addr || g_nro_ranges >= kMaxRoRanges) return false;
-  void* mem = mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-  if (mem == MAP_FAILED) return false;
-  auto* stub = static_cast<uint32_t*>(mem);
+  std::vector<uint8_t> code(sites.size() * 12);
+  const uint64_t len = vm::round_up(code.size());
+  const uint64_t lo = sites.front().first, hi = sites.back().first + 4;
+  uint64_t addr = alloc_trampoline_near(lo, hi, len, 1ull << 27);
+  // Not for the TSD: without stubs its reads stay moves from x18, which cost less.
+  const bool tail = !addr && off != kOffTsd && (addr = find_code_tail_near(lo, hi, code.size()));
+  if (!addr || (!tail && g_nro_ranges >= kMaxRoRanges)) return false;
+  auto* stub = reinterpret_cast<uint32_t*>(code.data());
   TSDSites branches = sites;
+  uint64_t at = addr;
   for (auto& [pc, word] : branches) {
-    if (!emit_host_read(stub, pc, word, off, &word)) {
-      vm::release(addr, len);
-      return false;
-    }
+    if (!emit_host_read(stub, at, pc, word, off, &word)) return false;
     stub += 3;
+    at += 12;
   }
-  __builtin___clear_cache(static_cast<char*>(mem), reinterpret_cast<char*>(stub));
-  if (mprotect(mem, len, PROT_READ | PROT_EXEC) != 0) {
-    vm::release(addr, len);
-    return false;
-  }
-  vm::mark(addr, len, true);
-  g_ro_ranges[g_nro_ranges++] = {addr, addr + len};
+  if (!publish_code(addr, code, len, tail)) return false;
+  if (!tail) g_ro_ranges[g_nro_ranges++] = {addr, addr + len};
   sites.swap(branches);
   return true;
 }
@@ -1045,8 +1063,16 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
     if (!svc_sites.empty()) {
       uint64_t tramp_len = vm::round_up(0x20 + svc_sites.size() * 24);
       uint64_t tramp = alloc_trampoline_near(svc_sites.front(), svc_sites.back() + 4, tramp_len);
-      if (tramp && emit_svc_trampoline(tramp, tramp_len, svc_sites)) {
-        if (g_nro_ranges < kMaxRoRanges) {
+      const bool tail = !tramp;
+      if (tail) {
+        tramp_len = 0x20 + svc_sites.size() * 24;
+        tramp = find_code_tail_near(svc_sites.front(), svc_sites.back() + 4, tramp_len);
+      }
+      if (!tramp) logf("ikernel: no room near %s for its fast system calls", name);
+      if (tramp && emit_svc_trampoline(tramp, tramp_len, svc_sites, tail)) {
+        if (tail) {
+          // The cache's own mapping, whose range is there already.
+        } else if (g_nro_ranges < kMaxRoRanges) {
           g_ro_ranges[g_nro_ranges++] = {tramp, tramp + tramp_len};
         } else {
           g_cache_overflow = true;
