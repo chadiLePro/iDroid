@@ -67,31 +67,36 @@ if [ -n "$(arg battery)" ]; then
 fi
 # What draws the screen and answers a touch goes before what works behind it, as on an iPhone:
 # a hundred services start at once, and each had as much of the processor as SpringBoard. A
-# program that launchd starts is in launchd's group until it is seen here. The app in front is in
+# program that launchd starts is in launchd's group until it is seen here, once. The app in front is in
 # a group of its own, where ikernel puts it as iOS gives it a foreground's priority.
 first() {
-  cd /sys/fs/cgroup
-  while sleep 1; do
+  cd /sys/fs/cgroup; known=" "
+  while sleep 0.5; do
+    now=" "
     for p in /proc/[0-9]*; do
       p=${p#/proc/}
+      case $known in *" $p "*) now="$now$p "; continue ;; esac
       read -r c < /proc/$p/comm || continue
       case $c in
-        launchd|runningboardd|SpringBoard|backboardd|PosterBoard|CollectionsPost|lsd|cfprefsd|gpu-host|panelinput|panelport)
-          case $f in *" $p "*) ;; *) echo $p > front/cgroup.procs ;; esac ;;
-        *) case $f in *" $p "*) read -r g < /proc/$p/cgroup; [ "$g" = 0::/front ] && echo $p > back/cgroup.procs ;; esac ;;
+        launchd|xpcproxy|ikernel) [ "$c" = launchd ] && [ -z "$launchd" ] && launchd=$p && echo $p > front/cgroup.procs; continue ;;
+        runningboardd|SpringBoard|backboardd|PosterBoard|CollectionsPost|gpu-host|panelinput|panelport) echo $p > front/cgroup.procs ;;
+        # What an app that starts waits for.
+        lsd|cfprefsd|notifyd|distnoted|containermanage|amfid|tccd|securityd|trustd|usermanagerd|opendirectoryd|logd|mediaserverd|splashboardd|iconservicesage|fontservicesd) echo $p > front/cgroup.procs ;;
+        *) read -r g < /proc/$p/cgroup; [ "$g" = 0::/front ] && echo $p > back/cgroup.procs ;;
       esac
+      now="$now$p "
     done
-    f=" "; while read -r p; do f="$f$p "; done < front/cgroup.procs
+    known=$now
   done 2> /dev/null
 }
 if mount -t cgroup2 cgroup /sys/fs/cgroup && echo +cpu > /sys/fs/cgroup/cgroup.subtree_control; then
-  mkdir /sys/fs/cgroup/front /sys/fs/cgroup/back /sys/fs/cgroup/app
+  mkdir /sys/fs/cgroup/front /sys/fs/cgroup/back /sys/fs/cgroup/app /sys/fs/cgroup/idle; echo 1 > /sys/fs/cgroup/idle/cpu.weight
   echo 1000 > /sys/fs/cgroup/front/cpu.weight; echo 1000 > /sys/fs/cgroup/app/cpu.weight
   chown u10234 /sys/fs/cgroup/cgroup.procs /sys/fs/cgroup/back/cgroup.procs /sys/fs/cgroup/app/cgroup.procs
   first &
   echo $$ > /sys/fs/cgroup/back/cgroup.procs
 fi
-[ -x /ctl/heicpng ] && (sleep 120; for c in /w/root/Library/Wallpaper/Collections/*.wallpaperCollection; do wallpapers "$c"; done) &
+[ -x /ctl/heicpng ] && (sleep 120; exec 2> /dev/null; read -r me x < /proc/self/stat; echo $me > /sys/fs/cgroup/idle/cgroup.procs; for c in /w/root/Library/Wallpaper/Collections/*.wallpaperCollection; do wallpapers "$c"; done) &
 # "trace=NAME,NAME" on the kernel's command line: those programs' own logs, in boot.log.
 log="$(arg log)"; trace="$(arg trace)"; [ -n "$trace" ] && trace="--log trap --only $trace --guest-env OS_ACTIVITY_DT_MODE=1"
 # The pictures of each second are in it, for the line below; "log=NAME": another kind too.
