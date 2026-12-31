@@ -18,6 +18,7 @@ inline constexpr uint64_t kGuestHiMacLegacy = 0x3000000000ull;    // 192 GiB leg
 inline constexpr uint64_t kGuestHiMacFallback = 0x4000000000ull;  // 256 GiB fallback
 inline constexpr uint64_t kGuestHiMac = 0x5000000000ull;          // 320 GiB (macOS: 256 GiB above commpages; PartitionAlloc + V8 128 GiB + Oilpan 32 GiB)
 inline constexpr uint64_t kGuestHiMax = kGuestHiMac;
+inline uint64_t g_keep_freed = 0;  // --keep-freed: smaller MADV_FREE ranges are left alone
 inline uint64_t g_guest_hi = kGuestHiDefault;
 inline uint64_t guest_hi() { return g_guest_hi; }
 inline constexpr uint64_t kSharedRegionBase = 0x180000000ull;

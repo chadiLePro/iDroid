@@ -4875,7 +4875,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // private anonymous memory only, which is the only kind this is safe for.
       if ((a[2] == 5 || a[2] == 7) && a[1] && vm::range_in_guest(a[0], a[1])) {
         uint64_t plo = (a[0] + 4095) & ~4095ull, phi = (a[0] + a[1]) & ~4095ull;
-        if (plo < phi) madvise(reinterpret_cast<void*>(plo), phi - plo, 8 /*MADV_FREE*/);
+        if (plo < phi && phi - plo >= vm::g_keep_freed)
+          madvise(reinterpret_cast<void*>(plo), phi - plo, 8 /*MADV_FREE*/);
       }
       int ladvice = 0;
       if (readahead::darwin_madvise_to_linux(a[2], &ladvice) && a[1]) {
