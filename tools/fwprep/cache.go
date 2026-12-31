@@ -1114,6 +1114,12 @@ var ios16EmulatedPatches = []codePatch{
 	{addr: 0x1F8777360, expect: []uint32{0x1A9F07F4}, words: []uint32{0x52800014}},
 	{addr: 0x1F877739C, expect: []uint32{0x52800034}, words: []uint32{0x52800014}},
 	{addr: 0x1F87773C8, expect: []uint32{0x9A9F1514}, words: []uint32{0x9A9F1114}},
+	// -[UIImage(SBFImageSizing) sbf_resizeImageToSize:] draws into 8 bits a colour of sRGB, as it
+	// does for a screen without extended colours, not into 16-bit floats: SpringBoard scales a
+	// picture of each app that is left, for the app switcher, and until those were made and
+	// written, 4 seconds here, the tap on the next app waited.
+	{addr: 0x18EFBDD20, expect: []uint32{0x95216378}, words: []uint32{0xD2800000}},
+	{addr: 0x18EFBDD28, expect: []uint32{0xB4000257}, words: []uint32{branch(0x18EFBDD28, 0x18EFBDD70)}},
 	// -[FBProcess _shouldWatchdogWithDeclineReason:] declines as it does while a process is
 	// debugged. BKNoWatchdogs (seedNoWatchdogs) does not stop iOS 16's from ending the wallpaper's
 	// poster and the widgets, which do not start in 10 seconds there.
@@ -1831,7 +1837,7 @@ func refreshCachePatches(root string) error {
 	}
 	version := phoneCachePatchVersion
 	if emulatedProcessor {
-		version = "emulated-2 " + version
+		version = "emulated-3 " + version
 	}
 	dirs := []string{"private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld", iosCacheDir}
 	if isWatch(root) {
