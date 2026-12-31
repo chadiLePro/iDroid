@@ -138,6 +138,16 @@ func dial(name string, ended chan error) (*os.File, error) {
 }
 
 func (m *monitor) do(name string, args map[string]any) (map[string]any, error) {
+	b, err := m.ask(name, args)
+	if err != nil {
+		return nil, err
+	}
+	v := map[string]any{}
+	json.Unmarshal(b, &v)
+	return v, nil
+}
+
+func (m *monitor) ask(name string, args map[string]any) (json.RawMessage, error) {
 	m.Lock()
 	defer m.Unlock()
 	q := map[string]any{"execute": name}
@@ -164,9 +174,7 @@ func (m *monitor) do(name string, args map[string]any) (map[string]any, error) {
 			return nil, errors.New(a.Error.Desc)
 		}
 		if a.Return != nil {
-			v := map[string]any{}
-			json.Unmarshal(a.Return, &v)
-			return v, nil
+			return a.Return, nil
 		}
 	}
 }
@@ -213,7 +221,7 @@ func (v *machine) start(memory int, wake bool) error {
 		"-device", "virtio-serial-pci", "-device", "virtconsole,chardev=c",
 		"-device", "virtio-tablet-pci", "-device", "virtio-keyboard-pci",
 		"-netdev", "user,id=n", "-device", "virtio-net-pci,netdev=n,romfile=",
-		"-device", "reims-graphics-pci,resolution=1170x2532"}
+		"-device", "reims-graphics-pci,id=gpu,resolution=1170x2532"}
 	if wake {
 		args = append(args, "-incoming", "defer")
 	}
@@ -361,6 +369,14 @@ func (v *machine) wake() error {
 	return v.tell(fmt.Sprintf("now %d", time.Now().Unix()))
 }
 
+// Whether this PC's graphics driver can give a frozen iOS its graphics memory back: the GPU's
+// library knows. What iOS holds now is asked again as it is frozen.
+func (v *machine) freezes() bool {
+	b, err := v.mon.ask("qom-get", map[string]any{"path": "/machine/peripheral/gpu", "property": "snapshot-refusal"})
+	var why string
+	return err == nil && json.Unmarshal(b, &why) == nil && !strings.Contains(why, "can't be suspended on this computer")
+}
+
 func (v *machine) freeze(memory int) error {
 	if free, err := freeBytes(v.dir); err == nil && free < uint64(memory+3072)<<20 {
 		return errors.New("not enough free space")
@@ -455,7 +471,12 @@ func run() error {
 		go v.settle(time.Now())
 	}
 	fmt.Println("Mouse: a finger. F1: home, F2: side button, F3 and F4: volume.")
-	fmt.Println("PRESS ENTER HERE to close iOS as it is; type off, then Enter, to shut it down.")
+	freezes := v.freezes()
+	if freezes {
+		fmt.Println("PRESS ENTER HERE to close iOS as it is; type off, then Enter, to shut it down.")
+	} else {
+		fmt.Println("PRESS ENTER HERE to shut iOS down. (This PC's graphics driver cannot freeze it.)")
+	}
 	go func() {
 		for last := ""; ; time.Sleep(30 * time.Second) {
 			if b := battery(); b != "" && b != last && v.tell("battery "+b) == nil {
@@ -472,7 +493,7 @@ func run() error {
 		}
 		return errors.New("iOS has ended")
 	case l := <-enter:
-		if !strings.EqualFold(l, "off") {
+		if freezes && !strings.EqualFold(l, "off") {
 			fmt.Println("Freezing iOS to the disk...")
 			err := v.freeze(memory)
 			if err == nil {
