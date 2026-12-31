@@ -19,7 +19,7 @@ finish() {
   echo "PC: closing iOS"; killall -9 ikernel; sleep 1; cd /; sync; umount /w || mount -o remount,ro /w; echo "PC: closed"; poweroff -f
 }
 # "now SECONDS": iOS was frozen, and the time has gone on since. "battery READING": batteryport.c.
-(while read -r c t; do case $c in stop) finish ;; now) date -s "@$t" > /dev/null; killall -USR1 panelport; echo "PC: awake" ;;
+(while read -r c t; do case $c in stop) finish ;; now) date -s "@$t" > /dev/null; killall -USR1 panelport; touch /tmp/awake; echo "PC: awake" ;;
   battery) echo "$t" > /tmp/battery; killall -USR1 batteryport ;; esac; done < /dev/hvc0) &
 [ -n "$(arg debug)" ] && telnetd -p 2323 -l /bin/sh
 # The screen and the touches go over a port of their own (panelport.c).
@@ -28,7 +28,7 @@ for p in /sys/class/virtio-ports/*; do
 done
 # The mouse and the keyboard of a window on the PC's own GPU (panelinput.c).
 if grep -qi 0x1052 /sys/bus/pci/devices/*/device && [ -x /ctl/panelinput ]; then
-  insmod /ctl/virtio_input.ko; sleep 1; setsid /ctl/panelinput 27042 > /w/panelinput.log 2>&1 &
+  setsid /ctl/panelinput 27042 > /w/panelinput.log 2>&1 &
 fi
 export HOME=/w TMPDIR=/tmp/s; mkdir -p /tmp/s; chown 10234 /tmp/s
 echo "PC: preparing"
@@ -49,7 +49,6 @@ wallpapers() {
 # not start, the CPU draws.
 gpu=
 if grep -qi 0x5247 /sys/bus/pci/devices/*/device && [ -x /ctl/gpu-host ]; then
-  for m in iommufd vfio vfio-pci-core vfio-pci; do insmod /ctl/$m.ko; done
   # The iPhone's side of it: replaced as the image's changes.
   e=/w/root/System/Library/Extensions
   if ! cmp -s /ctl/reims-graphics.bundle/reims-graphics $e/reims-graphics.bundle/reims-graphics; then
@@ -94,22 +93,29 @@ if mount -t cgroup2 cgroup /sys/fs/cgroup && echo +cpu > /sys/fs/cgroup/cgroup.s
 fi
 [ -x /ctl/heicpng ] && (sleep 120; for c in /w/root/Library/Wallpaper/Collections/*.wallpaperCollection; do wallpapers "$c"; done) &
 # "trace=NAME,NAME" on the kernel's command line: those programs' own logs, in boot.log.
-trace="$(arg trace)"; [ -n "$trace" ] && trace="--log trap --only $trace --guest-env OS_ACTIVITY_DT_MODE=1"
-# "log=frames": ikernel's own log of that kind, there too.
-log="$(arg log)"; [ -n "$log" ] && trace="--log $log $trace"
-su -p u10234 -c "ulimit -n 65536; cd /w; exec setsid /ctl/ikernel --root /w/root --panel-port 27042 --refresh $(arg hz) $gpu $power --system-env CA_DISABLE_DETACHED=1 $trace /sbin/launchd" > /w/boot.log 2>&1 &
+log="$(arg log)"; trace="$(arg trace)"; [ -n "$trace" ] && trace="--log trap --only $trace --guest-env OS_ACTIVITY_DT_MODE=1"
+# The pictures of each second are in it, for the line below; "log=NAME": another kind too.
+trace="--log frames${log:+ --log $log} $trace"
+su -p u10234 -c "ulimit -n 65536; cd /w; exec setsid /ctl/ikernel --root /w/root --panel-port 27042 --refresh $(arg hz) --keep-freed 262144 $gpu $power --system-env CA_DISABLE_DETACHED=1 $trace /sbin/launchd" > /w/boot.log 2>&1 &
 echo "PC: starting iOS"
 [ -d /sys/fs/cgroup/back ] && echo $$ > /sys/fs/cgroup/cgroup.procs
 # How busy the processors were, in hundredths of one, and for how long the program that draws the
 # wallpaper has run, the last of the lock screen, are what the launcher tells the end of the start by.
 ticks() { read -r x u n s i w q t r < /proc/stat; echo $((u + n + s + q + t)); }
 up() { cut -d. -f1 /proc/uptime; }
-t0=$(ticks); u0=$(up); drawn=
+t0=$(ticks); u0=$(up); drawn=; read_to=0
+# The most pictures iOS gave the screen in a second since the last line. Not while the clock goes
+# slower than the PC's, whose seconds these are not.
+pictures() {
+  [ -f /tmp/awake ] || return
+  tail -c +$((read_to + 1)) /w/boot.log | awk '/^frames: /{n = $2 * 1000 / $5; if (n > m) m = n} END{if (m) printf ", %d pictures/s", m + 0.5}'
+}
 # A program without a parent ends as this one's, which wakes the sleep: so by the clock.
 while :; do
   while [ $(($(up) - u0)) -lt 15 ]; do sleep 5; done
   t1=$(ticks); u1=$(up); busy=$(((t1 - t0) / (u1 - u0))); t0=$t1; u0=$u1
   [ -n "$drawn" ] || { cat /proc/[0-9]*/comm 2> /dev/null | grep Post | grep -qv PosterBoard && drawn=$((u1 - 1)); }
   pidof ikernel > /dev/null || { echo "PC: ERROR iOS ended:"; tail -5 /w/boot.log; finish; }
-  echo "PC: up $u1 s, $(ps | grep -c '[i]kernel') services, $(grep -ac 'Setting NSExtensionVersion\|Generating identifiers' /w/boot.log) apps registered, busy $busy, wallpaper $((u1 - ${drawn:-$u1}))"
+  echo "PC: up $u1 s, $(ps | grep -c '[i]kernel') services, $(grep -ac 'Setting NSExtensionVersion\|Generating identifiers' /w/boot.log) apps registered, busy $busy, wallpaper $((u1 - ${drawn:-$u1}))$(pictures)"
+  read_to=$(stat -c %s /w/boot.log)
 done
