@@ -116,5 +116,10 @@ void cpu_reads(uint32_t id);
 // scaler's copy into it): the GPU reads them at its next use, and the seed changes as at a
 // writer's unlock.
 void cpu_writes(uint32_t id);
+// Where the GPU's host copies surfaces: the surface `length` bytes at `base` of this process lie
+// in, 0 for none; and that the host was told of a command buffer that draws in its copy: the
+// surface's next lock waits for the drawing, and its seed changes.
+uint32_t surface_at(uint64_t base, uint64_t length);
+void gpu_draws(uint32_t id);
 
 }  // namespace idroid::iosurface

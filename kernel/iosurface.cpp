@@ -65,6 +65,10 @@ constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18,
 // GPU registration).
 constexpr uint64_t kStCpuWritten = kStatePage - 16;
 constexpr uint64_t kStOnGpu = kStatePage - 8;
+// Of a surface the GPU's host keeps a copy of: how often a command buffer was named that draws in
+// the copy, and up to which of them a lock has waited for the drawing to be in the pixels.
+constexpr uint64_t kStDraws = kStatePage - 24;
+constexpr uint64_t kStDrawn = kStatePage - 32;
 
 // Allocated only if a submitted registration loses its reply. Several
 // processes can register the same surface on different clients.
@@ -1151,6 +1155,15 @@ std::atomic<uint32_t>* word(uint64_t base, uint64_t off) {
 
 std::atomic<uint32_t>* word(const Local& l, uint64_t off) { return word(l.addr, off); }
 
+// The drawing named so far is in the surface's pixels. One ask of the host for all of them: a
+// surface only CPUs draw in never asks.
+void await_drawing(uint64_t state, uint32_t id) {
+  const uint32_t draws = word(state, kStDraws)->load(std::memory_order_seq_cst);
+  if (draws == word(state, kStDrawn)->load(std::memory_order_acquire)) return;
+  gpu::surface_lock(id, true);
+  word(state, kStDrawn)->store(draws, std::memory_order_release);
+}
+
 shm::Lock& kv_lock_for(uint32_t id) {
   return g->kv_locks[id & (kKvLockStripes - 1)].lock;
 }
@@ -1964,6 +1977,7 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
         if (index == 2) {
           if (!read_only) word(addr, kStCpuWritten)->store(1, std::memory_order_seq_cst);
           if (word(addr, kStOnGpu)->load(std::memory_order_seq_cst)) gpu::surface_lock(id, read_only);
+          else await_drawing(addr, id);
         }
         seed = (index == 3 && !read_only) ? word(addr, kStSeed)->fetch_add(1) + 1 : word(addr, kStSeed)->load();
       }
@@ -2108,7 +2122,25 @@ void registration_done(uint32_t id, uint64_t client) {
 
 void cpu_reads(uint32_t id) {
   SurfacePin pin(id, Access::Read);
-  if (pin.state_addr && word(pin.state_addr, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, true);
+  if (!pin.state_addr) return;
+  if (word(pin.state_addr, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, true);
+  else await_drawing(pin.state_addr, id);
+}
+
+uint32_t surface_at(uint64_t base, uint64_t length) {
+  std::lock_guard<std::mutex> hold(g_local_lock);
+  for (const auto& l : g_local)
+    if (l.refs > 0 && base >= l.addr + kStatePage && base - l.addr < l.len && length <= l.len - (base - l.addr))
+      return l.id;
+  return 0;
+}
+
+void gpu_draws(uint32_t id) {
+  SurfacePin pin(id, Access::Read);
+  if (!pin.state_addr || word(pin.state_addr, kStOnGpu)->load(std::memory_order_seq_cst)) return;
+  // In this order: who sees the seed move waits for the drawing at its lock.
+  word(pin.state_addr, kStDraws)->fetch_add(1, std::memory_order_seq_cst);
+  word(pin.state_addr, kStSeed)->fetch_add(1);
 }
 
 void cpu_writes(uint32_t id) {
@@ -2116,6 +2148,7 @@ void cpu_writes(uint32_t id) {
   if (!pin.state_addr) return;
   word(pin.state_addr, kStCpuWritten)->store(1, std::memory_order_seq_cst);
   if (word(pin.state_addr, kStOnGpu)->load(std::memory_order_seq_cst)) gpu::surface_lock(id, false);
+  else await_drawing(pin.state_addr, id);
   word(pin.state_addr, kStSeed)->fetch_add(1);
 }
 

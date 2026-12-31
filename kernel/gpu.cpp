@@ -76,6 +76,7 @@ constexpr uint32_t kRgfxSelSubmitBatch = 5;
 constexpr uint32_t kRgfxSelTakeAnswers = 7;
 constexpr uint32_t kRgfxSelSurfaceBlockRelease = 8;
 constexpr uint32_t kRgfxSelSurfaceRetire = 9;
+constexpr uint32_t kRgfxSelSurfaceWrites = 0x10c;
 constexpr uint32_t kRgfxSelPoolTake = 16;
 constexpr uint32_t kRgfxSelPoolGive = 17;
 constexpr uint32_t kRgfxSelSharedEventTokenExport = 28;
@@ -1617,6 +1618,15 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
     iosurface::registration_done(static_cast<uint32_t>(in[4]), client);
     return result;
   }
+  if (op == gpulink::kMethod && selector == kRgfxSelSurfaceBlock && in.size() == 3) {
+    // The block of a surface's copy (plane, length, size), for a host that copies surfaces: it
+    // hears which surface the plane is of.
+    const uint32_t id = iosurface::surface_at(in[0], in[1]);
+    if (!id) return kIOReturnUnsupported;
+    const uint64_t more[] = {in[0], in[1], in[2], id};
+    return host_method(selector, more, struct_in, struct_out_max, out, struct_out, op, require_open,
+                       unconfirmed);
+  }
   if (selector == kRgfxSelFree && in.size() == 1) {
     // The block leaves the process before the host learns of its release.
     std::lock_guard<std::mutex> hold(g_lock);
@@ -1838,6 +1848,14 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
         give_connection(gfd, g2, gok);
       }
       return kIOReturnNoMemory;
+    }
+  }
+  if (op == gpulink::kMethod && selector == kRgfxSelSurfaceWrites) {
+    // queue, seqno, count, then (block, IOSurfaceID) each.
+    for (size_t at = 32; at + 8 <= struct_in.size(); at += 16) {
+      uint64_t id = 0;
+      memcpy(&id, struct_in.data() + at, sizeof id);
+      if (id && id <= UINT32_MAX) iosurface::gpu_draws(static_cast<uint32_t>(id));
     }
   }
   if (recv_fd >= 0) ::close(recv_fd);
